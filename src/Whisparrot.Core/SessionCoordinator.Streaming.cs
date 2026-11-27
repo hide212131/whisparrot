@@ -213,16 +213,9 @@ public sealed partial class SessionCoordinator
 
     private void OnStreamRecorderFailed(RecorderError error)
     {
-        if (_stream is { Sink: { } sink } engineRun)
+        if (_stream is { Sink: not null } engineRun)
         {
-            // エンジンモード: 継続できない障害。未確定分は Hane が破棄するので、ここで打ち切って失敗で終える。
-            SafeCancelRecorder();
-            _stopping = false;
-            _stream = null;
-            CancelRun(engineRun);
-            _sessionId++;
-            sink.SessionEnded(EndStatus.Failed, engineRun.SentSeq, VoiceCodes.MicrophoneLost);
-            SetState(SessionState.Idle);
+            EndEngineFailed(engineRun, VoiceCodes.MicrophoneLost); // エンジンモード: 継続できない障害
             return;
         }
         // マイク切断: デバイスは解放済みで、チャンネルは完了する。回収できた区間と確定済みの区間はフラッシュする。

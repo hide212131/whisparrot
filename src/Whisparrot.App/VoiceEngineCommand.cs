@@ -4,6 +4,7 @@ using Whisparrot.Core.Settings;
 using Whisparrot.Infrastructure;
 using Whisparrot.Infrastructure.ChatGpt;
 using Whisparrot.Infrastructure.Audio;
+using Whisparrot.Infrastructure.Models;
 using Whisparrot.Infrastructure.Network;
 using Whisparrot.Infrastructure.Polish;
 using Whisparrot.Infrastructure.Recognition;
@@ -23,7 +24,10 @@ internal static class VoiceEngineCommand
     public const string Flag = "--voice-engine";
     private const string HandoffOption = "--voice-handoff";
 
-    public static int Run(string[] args)
+    /// <summary>認識子の回収で、使用中の認識が取消に応じるのを待つ上限。超えたら待たずに子を終了する。</summary>
+    private static readonly TimeSpan WorkerReleaseWait = TimeSpan.FromSeconds(3);
+
+    public static int Run(string[] args, INativeResourceSource resources)
     {
         try
         {
@@ -44,25 +48,32 @@ internal static class VoiceEngineCommand
             var network = new NetworkContext(() => ProxyConfig.FromSettings(snapshot.Proxy, protector), ProxyEnvironment.Capture());
             var chatGpt = new ChatGptAuthService(network, new ChatGptTokenStore(AppPaths.ChatGptTokenPath, protector));
             var polisher = new SettingsTextPolisher(() => snapshot, protector, network, chatGpt);
-            // ローカル認識はエンジンモードの対応外（実時間性能とワーカー回収の検証待ち）。クラウド認識だけを通す。
-            var recognition = new SettingsRecognizer(() => snapshot, protector, network, new UnsupportedLocalRecognizer());
+            // ローカル認識は常駐アプリと同じ認識ワーカー（子プロセス）を使う。子はセッション内で再利用し、セッション終了・取消・切断・終了で回収する。
+            var models = new ModelManager(AppPaths.ModelsDirectory, ModelCatalog.Embedded(), network);
+            var native = new NativeRuntime(resources, AppPaths.RuntimeCacheRoot, AppInfo.Version, NativeRuntime.CurrentRid());
+            var forceCpu = string.Equals(Environment.GetEnvironmentVariable("WHISPARROT_BACKEND"), "cpu", StringComparison.OrdinalIgnoreCase);
+            using var local = new WhisperRecognizer(new WhisperRecognizerOptions(
+                "", forceCpu ? ["cpu"] : ["vulkan", "cpu"], native.AvailableBackends,
+                ModelResolver: () =>
+                {
+                    var id = snapshot.Recognition.Model;
+                    return new ModelTarget(models.PathOf(id), models.CheckReady(id));
+                }));
+            var recognition = new SettingsRecognizer(() => snapshot, protector, network, local);
             using var recorder = new WasapiRecorder(() => snapshot.MicrophoneId);
             using var coordinator = new SessionCoordinator(recorder, recognition, new NoInjector(), polisher, null, () => snapshot.Streaming);
 
-            var host = new VoiceEngineHost(coordinator, new VoiceEngineOptions { BeforeCapture = () => snapshot = store.Load().Settings });
+            var host = new VoiceEngineHost(coordinator, new VoiceEngineOptions
+            {
+                BeforeCapture = () => snapshot = store.Load().Settings,
+                ReleaseRecognizer = () => local.ReleaseWorkerAsync(WorkerReleaseWait),
+            });
             return host.RunAsync(handoff, CancellationToken.None).GetAwaiter().GetResult();
         }
         catch
         {
             return 1; // 静かに終了する（本文・秘密を出さない）
         }
-    }
-
-    private sealed class UnsupportedLocalRecognizer : IRecognizer
-    {
-        public string? CheckReady() => "エンジンモードではローカル認識を使えません";
-        public Task<RecognitionResult> RecognizeAsync(RecognitionRequest request, CancellationToken ct) => throw new NotSupportedException();
-        public void Dispose() { }
     }
 
     /// <summary>エンジンモードに投入はない。呼ばれたら失敗にする（区間経路は <see cref="ISegmentSink"/> へ出す）。</summary>

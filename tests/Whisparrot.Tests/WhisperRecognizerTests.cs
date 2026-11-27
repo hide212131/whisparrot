@@ -217,4 +217,91 @@ public sealed class WhisperRecognizerTests : IDisposable
         Assert.Equal("vulkan", WorkerHost.DetectBackend("vulkan", ["ggml_vulkan: Found 1 Vulkan devices:", "Vulkan0: Intel(R) Iris(R) Xe Graphics device"]));
         Assert.Equal("cpu", WorkerHost.DetectBackend("vulkan", []));
     }
+
+    // ── エンジンモード向け: 準備（ウォームアップ）と回収 ──
+
+    [Fact]
+    public async Task Warm_up_starts_the_child_once_and_the_first_request_reuses_it()
+    {
+        var l = new FakeLauncher((i, k) => GoodWorker(i, k));
+        using var r = Make(l, "cpu");
+        await r.WarmUpAsync(default);
+        Assert.Equal(["cpu"], l.Launched);
+        Assert.Equal("認識結果", (await r.RecognizeAsync(Req(), default)).Text);
+        await r.WarmUpAsync(default); // 生きた子があれば何もしない
+        Assert.Equal(["cpu"], l.Launched);
+    }
+
+    [Fact]
+    public async Task Warm_up_falls_back_from_a_failing_gpu_child_to_cpu_and_fails_only_when_cpu_fails()
+    {
+        var l = new FakeLauncher(async (i, k) =>
+        {
+            if (i.Backend == "vulkan") return;
+            await GoodWorker(i, k);
+        });
+        using var r = Make(l, "cpu", "vulkan");
+        await r.WarmUpAsync(default);
+        Assert.Equal(["vulkan", "cpu"], l.Launched);
+
+        var bad = new FakeLauncher((_, _) => Task.CompletedTask);
+        using var r2 = Make(bad, "cpu");
+        await Assert.ThrowsAsync<RecognitionException>(() => r2.WarmUpAsync(default));
+        Assert.All(bad.Processes, p => Assert.True(p.HasExited));
+    }
+
+    [Fact]
+    public async Task Cancelling_a_warm_up_kills_the_child_it_was_starting()
+    {
+        var l = new FakeLauncher(async (_, k) => await Task.Delay(Timeout.Infinite, k)); // 接続しない子
+        using var r = Make(l, "cpu");
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => r.WarmUpAsync(cts.Token));
+        Assert.True(l.Processes.Single().Killed);
+        Assert.Null(r.LoadedModelPath);
+    }
+
+    [Fact]
+    public async Task Release_kills_an_idle_child_and_the_next_request_starts_a_new_one()
+    {
+        var l = new FakeLauncher((i, k) => GoodWorker(i, k));
+        using var r = Make(l, "cpu");
+        await r.WarmUpAsync(default);
+        await r.ReleaseWorkerAsync(TimeSpan.FromSeconds(1));
+        Assert.True(l.Processes.Single().Killed);
+        Assert.Null(r.LoadedModelPath);
+        await r.ReleaseWorkerAsync(TimeSpan.FromSeconds(1)); // 繰り返しても何も起きない
+        await r.RecognizeAsync(Req(), default);
+        Assert.Equal(2, l.Launched.Count);
+    }
+
+    [Fact]
+    public async Task Release_during_a_stuck_recognition_kills_the_child_without_waiting_forever()
+    {
+        // 要求を受けても返さない子（認識が止まった状態）。回収は待機の上限を過ぎたら子を直接終了し、認識は失敗として返る。
+        var l = new FakeLauncher(async (i, k) =>
+        {
+            await using var pipe = await ConnectAsync(i);
+            await WorkerProtocol.WriteJsonAsync(pipe, FrameType.Ready, new ReadyInfo(i.Backend, i.Backend, ""), default);
+            await WorkerProtocol.ReadAsync(pipe, k);
+            await Task.Delay(Timeout.Infinite, k);
+        });
+        using var r = Make(l, "cpu");
+        var recognizing = r.RecognizeAsync(Req(), default);
+        await Wait.UntilAsync(() => l.Processes.Count == 1 && r.LoadedModelPath is not null, "child ready");
+        await r.ReleaseWorkerAsync(TimeSpan.FromMilliseconds(100));
+        Assert.True(l.Processes.Single().Killed);
+        await Assert.ThrowsAnyAsync<Exception>(() => recognizing);
+    }
+
+    [Fact]
+    public async Task Dispose_kills_the_child_and_blocks_further_warm_up()
+    {
+        var l = new FakeLauncher((i, k) => GoodWorker(i, k));
+        var r = Make(l, "cpu");
+        await r.WarmUpAsync(default);
+        r.Dispose();
+        Assert.True(l.Processes.Single().Killed);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => r.WarmUpAsync(default));
+    }
 }

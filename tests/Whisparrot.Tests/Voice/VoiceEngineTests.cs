@@ -308,18 +308,6 @@ public sealed class VoiceEngineTests
         Assert.Equal(1, (int?)end["lastSeq"]);
     }
 
-    [Fact]
-    public async Task Unsupported_recognition_engine_fails_without_recording()
-    {
-        var rig = new EngineRig(engine: RecognitionEngine.Local);
-        await using var h = await VoiceTestHost.StartAsync(rig);
-        var id = await h.BeginAsync();
-        await h.UntilEndAsync(id);
-        AssertContract(h, id);
-        Assert.Equal("recognition_failed", (string?)h.ForSession(id)[^1]["code"]);
-        Assert.Equal(0, rig.Recorder.StreamStarts);
-    }
-
     // ── 複数セッション・接続 ──
 
     [Fact]

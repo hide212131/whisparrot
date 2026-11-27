@@ -14,8 +14,7 @@ public sealed partial class SessionCoordinator
     /// <summary>区間テキストの上限（UTF-8、設計 §2.1）。超えた原文は認識失敗、超えた整文は整文失敗として扱う。</summary>
     internal const int MaxSegmentTextBytes = 32 * 1024;
 
-    /// <summary>エンジンモードで区間経路に使える認識方式。クラウド以外は実時間性能とワーカー回収の検証が済むまで対応としない（設計 P2）。</summary>
-    private static bool EngineSupports(RecognitionEngine engine) => engine == RecognitionEngine.Cloud;
+    private sealed record EngineWarmFailedEvt(long Id) : Evt;
 
     /// <summary>
     /// エンジンモードで録音を始める。待機中でなければ、または開始できなければ <see cref="ISegmentSink.SessionEnded"/>（<c>session.start</c> なし）で失敗を返す。
@@ -30,7 +29,7 @@ public sealed partial class SessionCoordinator
         if (_state != SessionState.Idle) { sink.SessionEnded(EndStatus.Failed, 0, VoiceCodes.EngineFailed); return; }
 
         var setup = PrepareRecognition();
-        if (setup is not RecognitionSetup.Ready recognize || !EngineSupports(recognize.Engine))
+        if (setup is not RecognitionSetup.Ready recognize)
         {
             sink.SessionEnded(EndStatus.Failed, 0, VoiceCodes.RecognitionFailed);
             return;
@@ -74,6 +73,33 @@ public sealed partial class SessionCoordinator
         sink.SessionStarted();
         _ = Task.Run(() => PumpAsync(run, reader, SegmentSplitter.ForSeconds(cfg.IntervalSeconds)));
         _ = Task.Run(() => TickAsync(run));
+        if (recognize.WarmUpAsync is { } warmUp) _ = Task.Run(() => WarmUpAsync(run, warmUp));
+    }
+
+    /// <summary>認識の準備を録音と並行して進める（ローカルは子プロセスの起動とモデルの読み込みが最初の区間の期限に食い込まないように）。準備できなければ認識失敗でセッションを終える。</summary>
+    private async Task WarmUpAsync(StreamRun run, Func<CancellationToken, Task> warmUp)
+    {
+        try { await warmUp(run.Cts.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) { }
+        catch { Post(new EngineWarmFailedEvt(run.Id)); }
+    }
+
+    private void OnEngineWarmFailed(EngineWarmFailedEvt e)
+    {
+        if (_stream is not { Sink: not null } run || run.Id != e.Id) return;
+        EndEngineFailed(run, VoiceCodes.RecognitionFailed);
+    }
+
+    /// <summary>エンジンモードのセッションを、継続できない障害として打ち切って失敗で終える。未確定分は Hane が破棄する。</summary>
+    private void EndEngineFailed(StreamRun run, string code)
+    {
+        SafeCancelRecorder();
+        _stopping = false;
+        _stream = null;
+        CancelRun(run);
+        _sessionId++;
+        run.Sink!.SessionEnded(EndStatus.Failed, run.SentSeq, code);
+        SetState(SessionState.Idle);
     }
 
     private void ScheduleEngine(StreamRun run)

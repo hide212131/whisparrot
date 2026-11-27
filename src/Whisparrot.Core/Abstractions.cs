@@ -53,6 +53,13 @@ public interface IRecognizer : IDisposable
     Task<RecognitionResult> RecognizeAsync(RecognitionRequest request, CancellationToken ct);
 }
 
+/// <summary>先に認識の準備（子プロセス・モデルの読み込み）を済ませられる認識。エンジンモードが録音の開始と同時に呼び、最初の区間の待ちを短くする。</summary>
+public interface IWarmableRecognizer : IRecognizer
+{
+    /// <summary>準備する。準備できなければ <see cref="RecognitionException"/>、取消は <see cref="OperationCanceledException"/>。</summary>
+    Task WarmUpAsync(CancellationToken ct);
+}
+
 public enum InjectOutcome { Success, Failed }
 
 /// <summary>Route は実際に使った貼り付け経路（paste-message / send-input）、TargetClass は投入直前に解決した宛先のウィンドウクラス。持たない実装・失敗では null。</summary>

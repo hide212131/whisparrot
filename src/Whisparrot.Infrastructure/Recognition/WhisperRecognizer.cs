@@ -26,7 +26,7 @@ public sealed record ModelTarget(string Path, string? NotReadyReason);
 /// GPU 子の初期化失敗・異常終了・プロトコル不正は、子を変えて CPU で一度だけ再試行する。
 /// 取消（<see cref="CancellationToken"/>）は子の終了で実現し、孤児を残さない。
 /// </summary>
-public sealed class WhisperRecognizer : IRecognizer
+public sealed class WhisperRecognizer : IWarmableRecognizer
 {
     /// <summary>ggml-small.bin（Hugging Face ggerganov/whisper.cpp）のバイト数。</summary>
     public const long SmallModelBytes = 487_601_967;
@@ -65,6 +65,62 @@ public sealed class WhisperRecognizer : IRecognizer
         try { KillWorker(); } finally { _gate.Release(); }
     }
 
+    /// <summary>
+    /// 待機中でも使用中でも子を回収する（セッション終了・取消・切断・終了用）。使用中の認識は取消で子ごと終わるはずなので、
+    /// <paramref name="wait"/> の間だけゲートを待ち、それでも解放されなければ待たずに子を終了する（その認識は失敗として返る）。
+    /// </summary>
+    public async Task ReleaseWorkerAsync(TimeSpan wait)
+    {
+        if (await _gate.WaitAsync(wait).ConfigureAwait(false))
+        {
+            try { KillWorker(); } finally { _gate.Release(); }
+        }
+        else KillWorker();
+    }
+
+    /// <summary>
+    /// 子の起動とモデルの読み込みを先に済ませる。起動・読み込みの失敗は <see cref="RecognitionException"/>。
+    /// GPU の失敗は認識と同じく CPU へ切り替え、最後の方式でも起動できなかったときだけ失敗にする。
+    /// </summary>
+    public async Task WarmUpAsync(CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var modelPath = ResolveModelPath();
+            var plan = BuildPlan();
+            for (var i = 0; i < plan.Count; i++)
+            {
+                try
+                {
+                    await EnsureWorkerAsync(plan[i], modelPath, ct).ConfigureAwait(false);
+                    return;
+                }
+                catch (OperationCanceledException)
+                {
+                    KillWorker();
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    KillWorker();
+                    if (plan[i] != "cpu") _disabledBackends.Add(plan[i]);
+                    if (i == plan.Count - 1) throw ex as RecognitionException ?? new RecognitionException($"認識子を準備できませんでした（{plan[i]}）: {ex.Message}", ex);
+                }
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private string ResolveModelPath() =>
+        _options.ModelResolver?.Invoke() is { } target
+            ? (target.NotReadyReason is null ? target.Path : throw new RecognitionException(target.NotReadyReason))
+            : _options.ModelPath;
+
     public string? CheckReady()
     {
         if (_options.ModelResolver is { } resolve) return resolve().NotReadyReason;
@@ -82,9 +138,7 @@ public sealed class WhisperRecognizer : IRecognizer
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            var modelPath = _options.ModelResolver?.Invoke() is { } target
-                ? (target.NotReadyReason is null ? target.Path : throw new RecognitionException(target.NotReadyReason))
-                : _options.ModelPath;
+            var modelPath = ResolveModelPath();
             var plan = BuildPlan();
             for (var i = 0; i < plan.Count; i++)
             {
@@ -134,12 +188,7 @@ public sealed class WhisperRecognizer : IRecognizer
 
     private async Task<RecognitionResult> RunOnceAsync(string backend, string modelPath, RecognitionRequest request, CancellationToken ct)
     {
-        var worker = _worker;
-        if (worker is null || worker.Backend != backend || worker.ModelPath != modelPath || worker.Process.HasExited)
-        {
-            KillWorker();
-            worker = _worker = await StartWorkerAsync(backend, modelPath, ct).ConfigureAwait(false);
-        }
+        var worker = await EnsureWorkerAsync(backend, modelPath, ct).ConfigureAwait(false);
 
         var threads = Math.Max(1, Math.Min(8, Environment.ProcessorCount - 1));
         var payload = WorkerProtocol.BuildRequest(new RequestHeader(request.Language, threads, request.Pcm.Samples.Length), request.Pcm.Samples);
@@ -166,6 +215,24 @@ public sealed class WhisperRecognizer : IRecognizer
         {
             throw new RecognitionException("認識がタイムアウトしました");
         }
+    }
+
+    /// <summary>方式・モデルが同じ生きた子があれば再利用し、なければ作り直す（呼び出し側がゲートを持つ）。</summary>
+    private async Task<Worker> EnsureWorkerAsync(string backend, string modelPath, CancellationToken ct)
+    {
+        var worker = _worker;
+        if (worker is null || worker.Backend != backend || worker.ModelPath != modelPath || worker.Process.HasExited)
+        {
+            KillWorker();
+            worker = await StartWorkerAsync(backend, modelPath, ct).ConfigureAwait(false);
+            if (_disposed)
+            {
+                worker.Dispose(); // 起動の途中で破棄された: 取り残さない
+                throw new ObjectDisposedException(nameof(WhisperRecognizer));
+            }
+            _worker = worker;
+        }
+        return worker;
     }
 
     private static RecognitionResult ToResult(ResultInfo r) => new(r.Text, r.Backend);
@@ -226,9 +293,7 @@ public sealed class WhisperRecognizer : IRecognizer
 
     private void KillWorker()
     {
-        var w = _worker;
-        _worker = null;
-        w?.Dispose();
+        Interlocked.Exchange(ref _worker, null)?.Dispose();
     }
 
     public void Dispose()
