@@ -48,7 +48,7 @@ internal static class VoiceEngineCommand
             var network = new NetworkContext(() => ProxyConfig.FromSettings(snapshot.Proxy, protector), ProxyEnvironment.Capture());
             var chatGpt = new ChatGptAuthService(network, new ChatGptTokenStore(AppPaths.ChatGptTokenPath, protector));
             var polisher = new SettingsTextPolisher(() => snapshot, protector, network, chatGpt);
-            // ローカル認識は常駐アプリと同じ認識ワーカー（子プロセス）を使う。子はセッション内で再利用し、セッション終了・取消・切断・終了で回収する。
+            // ローカル認識は常駐アプリと同じ認識ワーカー（子プロセス）を区間専用の動作で使う。子・モデル・推論状態はセッション内で再利用し、セッション終了・取消・切断・終了で回収する。
             var models = new ModelManager(AppPaths.ModelsDirectory, ModelCatalog.Embedded(), network);
             var native = new NativeRuntime(resources, AppPaths.RuntimeCacheRoot, AppInfo.Version, NativeRuntime.CurrentRid());
             var forceCpu = string.Equals(Environment.GetEnvironmentVariable("WHISPARROT_BACKEND"), "cpu", StringComparison.OrdinalIgnoreCase);
@@ -58,7 +58,9 @@ internal static class VoiceEngineCommand
                 {
                     var id = snapshot.Recognition.Model;
                     return new ModelTarget(models.PathOf(id), models.CheckReady(id));
-                }));
+                },
+                // 区間専用: 言語・スレッド数を録音開始時に固定し、推論状態までセッション内で再利用する。常駐・ファイル入力は従来の一括認識のまま。
+                Segment: new LocalSegmentOptions(() => snapshot.Recognition.Language)));
             var recognition = new SettingsRecognizer(() => snapshot, protector, network, local);
             using var recorder = new WasapiRecorder(() => snapshot.MicrophoneId);
             using var coordinator = new SessionCoordinator(recorder, recognition, new NoInjector(), polisher, null, () => snapshot.Streaming);

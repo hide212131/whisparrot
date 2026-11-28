@@ -13,10 +13,16 @@ internal enum FrameType : byte
     Shutdown = 6, // 親→子
 }
 
-internal sealed record ReadyInfo(string Backend, string Library, string Detail);
-internal sealed record RequestHeader(string Language, int Threads, int SampleCount);
-internal sealed record ResultInfo(string Text, string Backend);
-internal sealed record ErrorInfo(string Message);
+/// <param name="Timings">準備の内訳（ミリ秒・数値のみ。音声・本文・パスは含めない）。区間専用の子だけが返す。</param>
+internal sealed record ReadyInfo(string Backend, string Library, string Detail, Dictionary<string, long>? Timings = null);
+
+/// <param name="RequestId">要求と応答の対応を確かめる連番（区間専用の子が使う。従来の子は 0）。</param>
+internal sealed record RequestHeader(string Language, int Threads, int SampleCount, int RequestId = 0);
+
+internal sealed record ResultInfo(string Text, string Backend, int RequestId = 0, Dictionary<string, long>? Timings = null);
+
+/// <param name="Fatal">子の状態を復元できない（親は子を回収して作り直す）。false なら子はそのまま次の要求を受けられる。</param>
+internal sealed record ErrorInfo(string Message, bool Fatal = false, int RequestId = 0);
 
 /// <summary>
 /// 親子のフレーム: [int32 LE ペイロード長][byte 種別][ペイロード]。PCM / 結果 / 実行方式だけを運ぶ。

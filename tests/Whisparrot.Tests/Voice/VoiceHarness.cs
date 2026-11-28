@@ -126,7 +126,7 @@ internal sealed class EngineRig : IDisposable
 
     public EngineRig(Func<RecognitionRequest, CancellationToken, Task<RecognitionResult>>? recognize = null,
         Func<string, CancellationToken, Task<PolishResult>>? polish = null, TimeSpan? polishTimeout = null, StreamingLimits? limits = null,
-        RecognitionEngine engine = RecognitionEngine.Cloud, int intervalSeconds = 4, IRecognitionSource? source = null)
+        RecognitionEngine engine = RecognitionEngine.Cloud, int intervalSeconds = 4, IRecognitionSource? source = null, bool defaultLocalInterval = false)
     {
         recognize ??= (r, _) => Task.FromResult(new RecognitionResult($"文{(int)r.Pcm.Samples[0]}", "cloud"));
         ITextPolisher? polisher = null;
@@ -136,7 +136,7 @@ internal sealed class EngineRig : IDisposable
             polisher = new RecordingPolisher(polish, timeout, PolishInputs);
         }
         // ストリーミング設定の Enabled は見ない（エンジンモードは区間の秒数だけを使う）。
-        Coordinator = new SessionCoordinator(Recorder, source ?? new FakeRecognitionSource(recognize, engine), Injector, polisher, null, () => new StreamingSettings(false, intervalSeconds));
+        Coordinator = new SessionCoordinator(Recorder, source ?? new FakeRecognitionSource(recognize, engine), Injector, polisher, null, () => new StreamingSettings(false, intervalSeconds, defaultLocalInterval ? null : intervalSeconds)); // ローカルの区間長は専用設定（null なら既定 12 秒）
         if (limits is not null) Coordinator.StreamingLimits = limits;
     }
 

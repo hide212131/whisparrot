@@ -318,4 +318,44 @@ public sealed class StreamingSplitterTests
         var ok = SettingsJson.Parse(With("{\"enabled\": true}"), DateTimeOffset.UtcNow);
         Assert.Equal(new StreamingSettings(true, 8), ok.Settings.Streaming); // 間隔は既定
     }
+
+    [Fact]
+    public void Local_engine_interval_is_a_separate_optional_setting_that_round_trips_and_leaves_the_shared_interval_alone()
+    {
+        var s = AppSettings.Default with { Streaming = new StreamingSettings(false, 8, 16) };
+        var text = System.Text.Encoding.UTF8.GetString(SettingsJson.Serialize(s));
+        Assert.Contains("\"local_interval_seconds\": 16", text);
+        var loaded = SettingsJson.Parse(text, DateTimeOffset.UtcNow);
+        Assert.Equal(SettingsLoadStatus.Loaded, loaded.Status);
+        Assert.Equal(new StreamingSettings(false, 8, 16), loaded.Settings.Streaming);
+        // 指定しなければ書かない（旧版が未知キーとして拒否しない）。
+        var defaultText = System.Text.Encoding.UTF8.GetString(SettingsJson.Serialize(AppSettings.Default with { Streaming = new StreamingSettings(true, 10) }));
+        Assert.DoesNotContain("local_interval_seconds", defaultText);
+        Assert.Null(SettingsJson.Parse(defaultText, DateTimeOffset.UtcNow).Settings.Streaming.LocalIntervalSeconds);
+    }
+
+    [Theory]
+    [InlineData(4, true)]
+    [InlineData(12, true)]
+    [InlineData(20, true)]
+    [InlineData(3, false)]
+    [InlineData(21, false)]
+    [InlineData(0, false)]
+    public void Local_interval_must_be_an_integer_from_4_to_20_when_given(int seconds, bool valid)
+    {
+        var issues = SettingsValidator.Validate(AppSettings.Default with { Streaming = new StreamingSettings(false, 8, seconds) }, DateTimeOffset.UtcNow);
+        Assert.Equal(valid, !issues.Any(i => i.Path == "streaming.local_interval_seconds"));
+        Assert.DoesNotContain(issues, i => i.Path == "streaming.interval_seconds"); // 共有の区間長とは独立
+    }
+
+    [Fact]
+    public void Local_interval_rejects_non_integers_on_load_and_the_default_is_12_seconds()
+    {
+        var baseText = System.Text.Encoding.UTF8.GetString(SettingsJson.Serialize(AppSettings.Default));
+        string With(string streaming) => baseText.TrimEnd().TrimEnd('}') + ",\n  \"streaming\": " + streaming + "\n}\n";
+        Assert.Equal(SettingsLoadStatus.Invalid, SettingsJson.Parse(With("{\"local_interval_seconds\": 8.5}"), DateTimeOffset.UtcNow).Status);
+        Assert.Equal(SettingsLoadStatus.Invalid, SettingsJson.Parse(With("{\"local_interval_seconds\": 99}"), DateTimeOffset.UtcNow).Status);
+        Assert.Equal(12, StreamingSettings.DefaultLocalIntervalSeconds);
+        Assert.Null(StreamingSettings.Default.LocalIntervalSeconds);
+    }
 }

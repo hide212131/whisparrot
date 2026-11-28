@@ -13,7 +13,7 @@ namespace Whisparrot.Core;
 /// </summary>
 public sealed partial class SessionCoordinator
 {
-    private sealed record SegmentCutEvt(long Id, AudioSegment Segment) : Evt;
+    private sealed record SegmentCutEvt(long Id, AudioSegment Segment, long Ts) : Evt;
     private sealed record IntakeEndedEvt(long Id) : Evt;
     private sealed record RecordingLimitEvt(long Id) : Evt;
     private sealed record StreamStopFailedEvt(long Id) : Evt;
@@ -75,10 +75,25 @@ public sealed partial class SessionCoordinator
         public int ConsecDropped { get; set; }
         public bool NotifiedRaw { get; set; }
         public bool NotifiedDropped { get; set; }
+
+        /// <summary>エンジンのローカル認識: 認識子の準備（初回・再準備）中は、区間を認識へ渡さず待機させる。</summary>
+        public bool Preparing { get; set; }
+        /// <summary>エンジンのローカル認識: セッション中の再準備は一度だけ。</summary>
+        public bool Reprepared { get; set; }
     }
 
     private readonly Func<StreamingSettings>? _streamingSettings;
     private StreamRun? _stream;
+
+    /// <summary>期限判定に使う単調時計（<see cref="Stopwatch.Frequency"/> の刻み）。テストだけが偽の時計に差し替える。</summary>
+    internal Func<long> Clock { get; set; } = Stopwatch.GetTimestamp;
+
+    private long Now() => Clock();
+
+    private int _cutCount;
+
+    /// <summary>区間をイベントループが受け付けた累計（テストが、偽の時計を進める前に確定の処理を待つために使う）。</summary>
+    internal int CutCount => Volatile.Read(ref _cutCount);
 
     /// <summary>ストリーミングの並行度・期限・上限。既定は設計値で、テストだけが差し替える。録音開始の前に設定すること。</summary>
     internal StreamingLimits StreamingLimits { get; set; } = new();
@@ -156,7 +171,7 @@ public sealed partial class SessionCoordinator
         {
             await foreach (var frame in reader.ReadAllAsync(run.Cts.Token).ConfigureAwait(false))
             {
-                foreach (var segment in splitter.Push(frame.StartSample, frame.Samples)) Post(new SegmentCutEvt(run.Id, segment));
+                foreach (var segment in splitter.Push(frame.StartSample, frame.Samples)) Post(new SegmentCutEvt(run.Id, segment, Now()));
                 if (!limitHit && splitter.Position >= maxSamples)
                 {
                     limitHit = true;
@@ -168,7 +183,7 @@ public sealed partial class SessionCoordinator
         {
             return; // 取消。結果は使われない
         }
-        if (splitter.Flush() is { } tail) Post(new SegmentCutEvt(run.Id, tail));
+        if (splitter.Flush() is { } tail) Post(new SegmentCutEvt(run.Id, tail, Now()));
         Post(new IntakeEndedEvt(run.Id));
     }
 
@@ -267,10 +282,13 @@ public sealed partial class SessionCoordinator
     {
         if (_stream is not { } run || run.Id != e.Id) return;
         if (run.Sink is not null && e.Segment.Sequence > run.Limits.MaxSegments) return; // 上限を超えた区間は連番を割り当てない
-        var seg = new Seg(e.Segment.Sequence, Stopwatch.GetTimestamp(), e.Segment.Pcm);
+        Interlocked.Increment(ref _cutCount);
+        var seg = new Seg(e.Segment.Sequence, e.Ts, e.Segment.Pcm); // 期限の起点は区間を確定した時点（イベントループの遅れを含めない）
         run.LastSeq = Math.Max(run.LastSeq, seg.Seq);
         run.Segs[seg.Seq] = seg;
-        var live = run.Segs.Values.Count(s => s != seg && s.State is not (SegState.Done or SegState.Dropped or SegState.Silent));
+        PerfTrace.Emit("segment.cut", fields: new() { ["seq"] = seg.Seq, ["samples"] = e.Segment.Pcm.Samples.Length, ["loop_delay_ms"] = (long)Math.Max(0, (Now() - e.Ts) * 1000.0 / Stopwatch.Frequency) });
+        // 論理終端済みでも認識の呼び出しがまだ PCM を持っている区間（ローカルの期限後）は、実処理が終わるまで保持枠に数える。
+        var live = run.Segs.Values.Count(s => s != seg && s.State is not (SegState.Done or SegState.Dropped or SegState.Silent)) + HeldByRunningCalls(run);
         if (live >= run.Limits.MaxBufferedSegments) MarkDropped(run, seg, VoiceCodes.Overloaded); // 滞留の上限。連番は割り当て、PCM は解放する
         ScheduleStream(run);
     }
@@ -279,7 +297,7 @@ public sealed partial class SessionCoordinator
     {
         if (_stream is not { } run || run.Id != e.Id) return;
         run.IntakeEnded = true;
-        run.FlushDeadlineTs = Stopwatch.GetTimestamp() + Ticks(run.Limits.Flush);
+        run.FlushDeadlineTs = Now() + Ticks(run.Limits.Flush);
         run.SendDeadlineTs = run.FlushDeadlineTs + Ticks(run.Limits.SendWindow);
         _stopping = false;
         if (_state == SessionState.Recording) SetState(SessionState.Flushing);
@@ -309,7 +327,7 @@ public sealed partial class SessionCoordinator
 
     private void CheckDeadlines(StreamRun run)
     {
-        var now = Stopwatch.GetTimestamp();
+        var now = Now();
         var flushing = run.FlushDeadlineTs != 0 && now >= run.FlushDeadlineTs;
         var sendOver = run.SendDeadlineTs != 0 && now >= run.SendDeadlineTs;
         foreach (var s in run.Segs.Values.ToArray())
@@ -320,7 +338,9 @@ public sealed partial class SessionCoordinator
                     // 期限後も枠は呼び出しが終わるまで解放しない（完了イベントで解放する）。
                     if (flushing || Reached(now, s.ConfirmedTs, run.Limits.RecognitionDeadline))
                     {
-                        CancelSeg(s);
+                        // ローカルの実行中の区間は論理終端するだけで、子の呼び出しは取り消さない（応答を読み切って捨て、パイプを次の区間に使う）。
+                        // 子の回収は別の監視期限・セッション終了が決める。クラウドと、待機中の区間は従来どおり。
+                        if (!(s.State == SegState.Recognizing && IsLocalEngineRun(run))) CancelSeg(s);
                         MarkDropped(run, s, VoiceCodes.Timeout);
                     }
                     break;
@@ -349,6 +369,7 @@ public sealed partial class SessionCoordinator
     private void StartRecognitions(StreamRun run)
     {
         var limit = run.Recognize.Engine == RecognitionEngine.Cloud ? run.Limits.CloudRecognitionConcurrency : 1;
+        if (run.Preparing) return; // 認識子の準備（初回・再準備）が済むまで区間は待機する（期限と保持上限は待機中も効く）
         foreach (var s in run.Segs.Values)
         {
             if (run.RecRunning >= limit) break;
@@ -358,6 +379,7 @@ public sealed partial class SessionCoordinator
             s.State = SegState.Recognizing;
             run.RecRunning++;
             var (id, seq, token) = (run.Id, s.Seq, cts.Token);
+            PerfTrace.Emit("recognize.start", fields: new() { ["seq"] = seq, ["samples"] = pcm.Samples.Length, ["queued_ms"] = (long)Math.Max(0, (Now() - s.ConfirmedTs) * 1000.0 / Stopwatch.Frequency) });
             _ = Task.Run(async () =>
             {
                 try
@@ -383,7 +405,7 @@ public sealed partial class SessionCoordinator
         {
             if (run.PolishRunning >= run.Limits.PolishConcurrency) break;
             if (s.State != SegState.AwaitPolish) continue;
-            var now = Stopwatch.GetTimestamp();
+            var now = Now();
             // 整文は開始から Timeout、かつ区間確定から PolishCutoff 以内（枠待ちも含む）。
             var deadline = Math.Min(now + Ticks(polish.Timeout), s.ConfirmedTs + Ticks(run.Limits.PolishCutoff));
             if (deadline <= now) { UseRaw(run, s, VoiceCodes.Timeout); continue; }
@@ -457,11 +479,13 @@ public sealed partial class SessionCoordinator
     {
         if (_stream is not { } run || run.Id != e.Id) return;
         run.RecRunning--; // 呼び出しが実際に終わった時点で枠を返す
+        var fault = run.Sink is not null && IsLocalEngineRun(run) && e.Error is RecognitionFaultException;
         if (run.Segs.TryGetValue(e.Seq, out var s) && s.State == SegState.Recognizing)
         {
             s.Pcm = null;
             var text = e.Result?.Text.Trim() ?? "";
             if (e.Error is not null) MarkDropped(run, s);
+            else if (run.Sink is not null && DeadlinePassed(run, s)) MarkDropped(run, s, VoiceCodes.Timeout); // 期限後の成功は、点検 Tick より先に届いても採らない
             else if (run.Sink is not null && System.Text.Encoding.UTF8.GetByteCount(text) > MaxSegmentTextBytes) MarkDropped(run, s);
             else if (text.Length == 0)
             {
@@ -477,6 +501,8 @@ public sealed partial class SessionCoordinator
                 else s.State = SegState.AwaitPolish;
             }
         }
+        PerfTrace.Emit("recognize.done", fields: new() { ["seq"] = e.Seq, ["ok"] = e.Error is null ? 1 : 0, ["fault"] = fault ? 1 : 0 });
+        if (fault && !HandleLocalFault(run)) return;
         ScheduleStream(run);
     }
 
@@ -547,6 +573,21 @@ public sealed partial class SessionCoordinator
     }
 
     // ── 区間の確定結果 ──
+
+    private bool DeadlinePassed(StreamRun run, Seg s)
+    {
+        var now = Now();
+        return (run.FlushDeadlineTs != 0 && now >= run.FlushDeadlineTs) || Reached(now, s.ConfirmedTs, run.Limits.RecognitionDeadline);
+    }
+
+    private static bool IsLocalEngineRun(StreamRun run) => run.Sink is not null && run.Recognize.Engine == RecognitionEngine.Local;
+
+    /// <summary>区間の呼び出しが物理的に終わっていないのに論理終端した区間の数（実行枠と PCM の所有が残っている）。</summary>
+    private static int HeldByRunningCalls(StreamRun run)
+    {
+        if (!IsLocalEngineRun(run)) return 0;
+        return Math.Max(0, run.RecRunning - run.Segs.Values.Count(s => s.State == SegState.Recognizing));
+    }
 
     private void MarkDropped(StreamRun run, Seg s, string code = VoiceCodes.RecognitionFailed)
     {

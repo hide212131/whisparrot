@@ -148,7 +148,8 @@ public static class SettingsJson
             hn.Finish();
 
             var st = r.Object("streaming");
-            var streaming = new StreamingSettings(st.Bool("enabled", d.Streaming.Enabled), st.Int("interval_seconds", d.Streaming.IntervalSeconds));
+            var streaming = new StreamingSettings(st.Bool("enabled", d.Streaming.Enabled), st.Int("interval_seconds", d.Streaming.IntervalSeconds),
+                st.IntOrNull("local_interval_seconds"));
             st.Finish();
             r.Finish();
 
@@ -286,6 +287,7 @@ public static class SettingsJson
                 w.WriteStartObject("streaming");
                 w.WriteBoolean("enabled", s.Streaming.Enabled);
                 w.WriteNumber("interval_seconds", s.Streaming.IntervalSeconds);
+                if (s.Streaming.LocalIntervalSeconds is { } localInterval) w.WriteNumber("local_interval_seconds", localInterval); // 指定したときだけ書く
                 w.WriteEndObject();
             }
             w.WriteEndObject();
@@ -383,6 +385,15 @@ public static class SettingsJson
             if (v.ValueKind is JsonValueKind.True or JsonValueKind.False) return v.GetBoolean();
             Issues.Add(new SettingsIssue(Join(name), "真偽値ではありません"));
             return fallback;
+        }
+
+        /// <summary>任意の整数。キーがなければ null（既定を使う）。整数でなければエラーを記録して null。</summary>
+        public int? IntOrNull(string name)
+        {
+            if (!TryGet(name, out var v)) return null;
+            if (v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var i)) return i;
+            Issues.Add(new SettingsIssue(Join(name), "整数ではありません"));
+            return null;
         }
 
         public int Int(string name, int fallback)

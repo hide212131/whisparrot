@@ -2,7 +2,10 @@ using System.Diagnostics;
 
 namespace Whisparrot.Infrastructure.Recognition;
 
-internal sealed record WorkerStartInfo(string Backend, string PipeName, string Nonce, string ModelPath);
+/// <summary>エンジンのローカル認識用の子の構成。録音開始時に固定し、準備済み構成に一致する要求だけを子が受ける。</summary>
+internal sealed record SegmentWorkerConfig(string Language, int Threads);
+
+internal sealed record WorkerStartInfo(string Backend, string PipeName, string Nonce, string ModelPath, SegmentWorkerConfig? Segment = null);
 
 /// <summary>起動した認識子の最小ハンドル。テストでは fake に差し替える。</summary>
 internal interface IWorkerProcess : IDisposable
@@ -33,6 +36,12 @@ internal sealed class ProcessWorkerLauncher : IWorkerLauncher
         psi.ArgumentList.Add("--nonce"); psi.ArgumentList.Add(info.Nonce);
         psi.ArgumentList.Add("--backend"); psi.ArgumentList.Add(info.Backend);
         psi.ArgumentList.Add("--model"); psi.ArgumentList.Add(info.ModelPath);
+        if (info.Segment is { } seg)
+        {
+            psi.ArgumentList.Add("--mode"); psi.ArgumentList.Add("segment");
+            psi.ArgumentList.Add("--language"); psi.ArgumentList.Add(seg.Language);
+            psi.ArgumentList.Add("--threads"); psi.ArgumentList.Add(seg.Threads.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
         var p = Process.Start(psi) ?? throw new InvalidOperationException("認識子を起動できません");
         JobObject.Assign(p);
         return new RealWorker(p);

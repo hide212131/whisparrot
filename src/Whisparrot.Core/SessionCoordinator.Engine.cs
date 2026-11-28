@@ -14,7 +14,13 @@ public sealed partial class SessionCoordinator
     /// <summary>区間テキストの上限（UTF-8、設計 §2.1）。超えた原文は認識失敗、超えた整文は整文失敗として扱う。</summary>
     internal const int MaxSegmentTextBytes = 32 * 1024;
 
-    private sealed record EngineWarmFailedEvt(long Id) : Evt;
+    private sealed record EnginePreparedEvt(long Id, bool Ok) : Evt;
+
+    /// <summary>エンジンの区間長（秒）。ローカル認識は専用の設定（既定 12 秒、明示は 4〜20）、クラウドは共有の <see cref="StreamingSettings.IntervalSeconds"/>。</summary>
+    internal static int EngineIntervalSeconds(StreamingSettings cfg, RecognitionEngine engine) =>
+        engine == RecognitionEngine.Local
+            ? Math.Clamp(cfg.LocalIntervalSeconds ?? StreamingSettings.DefaultLocalIntervalSeconds, StreamingSettings.MinIntervalSeconds, StreamingSettings.MaxIntervalSeconds)
+            : cfg.IntervalSeconds;
 
     /// <summary>
     /// エンジンモードで録音を始める。待機中でなければ、または開始できなければ <see cref="ISegmentSink.SessionEnded"/>（<c>session.start</c> なし）で失敗を返す。
@@ -43,6 +49,7 @@ public sealed partial class SessionCoordinator
         StreamingSettings cfg;
         try { cfg = _streamingSettings?.Invoke() ?? StreamingSettings.Default; }
         catch { cfg = StreamingSettings.Default; }
+        var interval = EngineIntervalSeconds(cfg, recognize.Engine); // 録音開始時に固定する
 
         var polish = PreparePolish();
         System.Threading.Channels.ChannelReader<PcmFrame> reader;
@@ -71,23 +78,59 @@ public sealed partial class SessionCoordinator
         _stream = run;
         SetState(SessionState.Recording);
         sink.SessionStarted();
-        _ = Task.Run(() => PumpAsync(run, reader, SegmentSplitter.ForSeconds(cfg.IntervalSeconds)));
+        PerfTrace.Emit("session.capture_begin", fields: new() { ["interval_s"] = interval, ["local"] = recognize.Engine == RecognitionEngine.Local ? 1 : 0 });
+        _ = Task.Run(() => PumpAsync(run, reader, SegmentSplitter.ForSeconds(interval)));
         _ = Task.Run(() => TickAsync(run));
-        if (recognize.WarmUpAsync is { } warmUp) _ = Task.Run(() => WarmUpAsync(run, warmUp));
+        if (recognize.WarmUpAsync is { } warmUp)
+        {
+            run.Preparing = true; // 準備ができるまで区間は待機する
+            _ = Task.Run(() => PrepareAsync(run, warmUp));
+        }
     }
 
-    /// <summary>認識の準備を録音と並行して進める（ローカルは子プロセスの起動とモデルの読み込みが最初の区間の期限に食い込まないように）。準備できなければ認識失敗でセッションを終える。</summary>
-    private async Task WarmUpAsync(StreamRun run, Func<CancellationToken, Task> warmUp)
+    /// <summary>認識の準備（ローカルは子プロセスの起動・モデル読み込み・推論状態の初期化）を録音と並行して進める。準備できなければ認識失敗でセッションを終える。</summary>
+    private async Task PrepareAsync(StreamRun run, Func<CancellationToken, Task> warmUp)
     {
-        try { await warmUp(run.Cts.Token).ConfigureAwait(false); }
-        catch (OperationCanceledException) { }
-        catch { Post(new EngineWarmFailedEvt(run.Id)); }
+        try
+        {
+            await warmUp(run.Cts.Token).ConfigureAwait(false);
+            Post(new EnginePreparedEvt(run.Id, true));
+        }
+        catch (OperationCanceledException) when (run.Cts.IsCancellationRequested) { }
+        catch { Post(new EnginePreparedEvt(run.Id, false)); }
     }
 
-    private void OnEngineWarmFailed(EngineWarmFailedEvt e)
+    private void OnEnginePrepared(EnginePreparedEvt e)
     {
         if (_stream is not { Sink: not null } run || run.Id != e.Id) return;
-        EndEngineFailed(run, VoiceCodes.RecognitionFailed);
+        PerfTrace.Emit("recognizer.prepared", fields: new() { ["ok"] = e.Ok ? 1 : 0, ["again"] = run.Reprepared ? 1 : 0 });
+        if (!e.Ok) { EndEngineFailed(run, VoiceCodes.RecognitionFailed); return; }
+        run.Preparing = false;
+        ScheduleStream(run);
+    }
+
+    /// <summary>
+    /// ローカル認識の子が回収対象になった（監視期限・EOF・プロトコル不整合・復元不能なエラー）。該当区間は失敗で終端済み。
+    /// セッション中に一度だけ再準備し（失敗した GPU は認識側が CPU へ切り替える）、再準備後にまた回収を要した場合は継続不能として終える。
+    /// 通常停止のドレイン期限に達していれば再起動せず、残りは期限で終端する。呼び出し側がスケジューラーを続けてよいときだけ true。
+    /// </summary>
+    private bool HandleLocalFault(StreamRun run)
+    {
+        if (run.Reprepared)
+        {
+            EndEngineFailed(run, VoiceCodes.RecognitionFailed);
+            return false;
+        }
+        if (run.FlushDeadlineTs != 0 && Now() >= run.FlushDeadlineTs)
+        {
+            run.Preparing = true; // 再起動しない。待機中の区間はこの Tick で期限切れとして終端する
+            return true;
+        }
+        run.Reprepared = true;
+        run.Preparing = true;
+        var warmUp = run.Recognize.WarmUpAsync ?? (_ => Task.CompletedTask);
+        _ = Task.Run(() => PrepareAsync(run, warmUp));
+        return true;
     }
 
     /// <summary>エンジンモードのセッションを、継続できない障害として打ち切って失敗で終える。未確定分は Hane が破棄する。</summary>
@@ -132,6 +175,7 @@ public sealed partial class SessionCoordinator
                     break;
                 default:
                     s.RawSent = true;
+                    PerfTrace.Emit("raw.emit", fields: new() { ["seq"] = s.Seq });
                     sink.RawSegment(s.Seq, RawStatus.Ok, s.Raw, run.Polish is not null, null);
                     if (run.Polish is null) run.Segs.Remove(s.Seq);
                     break;

@@ -123,12 +123,14 @@ public sealed record HaneSettings(bool Enabled, bool InsertRawFirst, bool SendCo
 }
 
 /// <summary>
-/// ストリーミング入力（設計 design-streaming §1）。<c>Enabled</c> は既定 OFF、<c>IntervalSeconds</c> は区間の目標間隔（整数 4〜20、既定 8）。
+/// ストリーミング入力（設計 design-streaming §1）。<c>Enabled</c> は既定 OFF、<c>IntervalSeconds</c> は区間の目標間隔（整数 4〜20、既定 8。クラウドと既存のストリーミング経路）。
+/// <c>LocalIntervalSeconds</c> はエンジンモード（voice/1）のローカル認識だけが使う区間長（整数 4〜20、未指定は既定 12 秒）。
 /// 録音開始時に値を固定し、変更は次の録音から効く。
 /// </summary>
-public sealed record StreamingSettings(bool Enabled, int IntervalSeconds = StreamingSettings.DefaultIntervalSeconds)
+public sealed record StreamingSettings(bool Enabled, int IntervalSeconds = StreamingSettings.DefaultIntervalSeconds, int? LocalIntervalSeconds = null)
 {
     public const int DefaultIntervalSeconds = 8;
+    public const int DefaultLocalIntervalSeconds = 12;
     public const int MinIntervalSeconds = 4;
     public const int MaxIntervalSeconds = 20;
 
