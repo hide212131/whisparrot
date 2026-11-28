@@ -16,6 +16,8 @@ internal sealed class WhisperProcessorOptions
 
     public IntPtr ContextHandle { get; set; }
 
+    public bool ReuseState { get; set; }
+
     public int? Threads { get; set; }
 
     public int? MaxLastTextTokens { get; set; }

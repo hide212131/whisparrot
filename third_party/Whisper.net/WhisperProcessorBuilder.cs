@@ -585,6 +585,25 @@ public class WhisperProcessorBuilder
     /// Builds the processor.
     /// </summary>
     /// <returns>The <seealso cref="WhisperProcessor"/> build with these configs.</returns>
+    /// <summary>
+    /// Makes the processor own one native inference state that is created by
+    /// <see cref="WhisperProcessor.InitializeState"/> and reused by every <c>ProcessAsync</c> call, instead of
+    /// running <c>whisper_init_state</c> / <c>whisper_free_state</c> per call. Off by default.
+    /// </summary>
+    /// <remarks>
+    /// The state is released by <see cref="WhisperProcessor.Dispose"/>. Calls are still serialized by the processor.
+    /// Per-request results, prompt history, language detection and KV caches are reset by whisper.cpp at the start of
+    /// every full call; the decoder-0 random generator is not (it is seeded only when the state is created), so callers
+    /// that need request-independent sampling must call <see cref="WhisperProcessor.ResetState"/> after a request that
+    /// may have sampled at a non-zero temperature.
+    /// </remarks>
+    /// <returns>An instance to the same builder.</returns>
+    public WhisperProcessorBuilder WithReusableState()
+    {
+        whisperProcessorOptions.ReuseState = true;
+        return this;
+    }
+
     public WhisperProcessor Build()
     {
         return new WhisperProcessor(whisperProcessorOptions, nativeWhisper);

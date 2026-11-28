@@ -22,6 +22,15 @@ public class WhisperProcessingException : Exception
         ErrorCode = errorCode;
     }
 
+    /// <summary>
+    /// Creates a new instance of <see cref="WhisperProcessingException"/> with an explicit message.
+    /// </summary>
+    public WhisperProcessingException(int errorCode, string message)
+        : base(message)
+    {
+        ErrorCode = errorCode;
+    }
+
     private static string GetErrorMessage(int errorCode)
     {
         return errorCode switch

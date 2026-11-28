@@ -31,6 +31,12 @@ public sealed class WhisperProcessor : IAsyncDisposable, IDisposable
     private IntPtr? suppressRegex;
     private bool isDisposed;
     private int segmentIndex;
+    private IntPtr ownedState;
+    private long encoderBeginTicks;
+    private int decodeSteps;
+    private int passStartsInWindow;
+    private int randomSamplingPossible;
+    private WhisperProcessingTimings lastTimings;
 
     internal WhisperProcessor(WhisperProcessorOptions options, INativeWhisper nativeWhisper)
     {
@@ -40,6 +46,102 @@ public sealed class WhisperProcessor : IAsyncDisposable, IDisposable
         currentWhisperContext = options.ContextHandle;
         whisperParams = GetWhisperParams();
         processingSemaphore = new(1);
+    }
+
+    /// <summary>
+    /// True when this processor owns a native inference state (see <see cref="WhisperProcessorBuilder.WithReusableState"/>).
+    /// </summary>
+    public bool OwnsState => ownedState != IntPtr.Zero;
+
+    /// <summary>
+    /// Timings of the most recent <c>ProcessAsync</c> call (and of the state creation that preceded it, if it created one).
+    /// Not populated for failed calls.
+    /// </summary>
+    public WhisperProcessingTimings LastTimings => lastTimings;
+
+    /// <summary>
+    /// Creates the owned native inference state (only when <see cref="WhisperProcessorBuilder.WithReusableState"/> was used).
+    /// Throws when the native state cannot be created. Safe to call again: an existing state is kept.
+    /// </summary>
+    /// <returns>The time spent creating the state, or <see cref="TimeSpan.Zero"/> when it already existed.</returns>
+    public TimeSpan InitializeState()
+    {
+        if (isDisposed)
+        {
+            throw new ObjectDisposedException("This processor has already been disposed.");
+        }
+
+        if (!options.ReuseState)
+        {
+            throw new InvalidOperationException("The processor was not built with WithReusableState().");
+        }
+
+        processingSemaphore.Wait();
+        try
+        {
+            return EnsureOwnedState();
+        }
+        finally
+        {
+            processingSemaphore.Release();
+        }
+    }
+
+    /// <summary>
+    /// Frees the owned native state and creates a new one (a first-call equivalent state, including the decoder-0 seed).
+    /// Throws when the new state cannot be created; the processor then owns no state until <see cref="InitializeState"/> succeeds.
+    /// </summary>
+    /// <returns>The time spent creating the new state.</returns>
+    public TimeSpan ResetState()
+    {
+        if (isDisposed)
+        {
+            throw new ObjectDisposedException("This processor has already been disposed.");
+        }
+
+        if (!options.ReuseState)
+        {
+            throw new InvalidOperationException("The processor was not built with WithReusableState().");
+        }
+
+        processingSemaphore.Wait();
+        try
+        {
+            FreeOwnedState();
+            return EnsureOwnedState();
+        }
+        finally
+        {
+            processingSemaphore.Release();
+        }
+    }
+
+    private TimeSpan EnsureOwnedState()
+    {
+        if (ownedState != IntPtr.Zero)
+        {
+            return TimeSpan.Zero;
+        }
+
+        var start = System.Diagnostics.Stopwatch.GetTimestamp();
+        var state = GetWhisperState();
+        var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start);
+        if (state == IntPtr.Zero)
+        {
+            throw new WhisperProcessingException(0, "Failed to initialize the native inference state.");
+        }
+
+        ownedState = state;
+        return elapsed;
+    }
+
+    private void FreeOwnedState()
+    {
+        if (ownedState != IntPtr.Zero)
+        {
+            nativeWhisper.Whisper_Free_State(ownedState);
+            ownedState = IntPtr.Zero;
+        }
     }
 
     /// <summary>
@@ -362,6 +464,8 @@ public sealed class WhisperProcessor : IAsyncDisposable, IDisposable
             throw new Exception("Cannot dispose while processing, please use DisposeAsync instead.");
         }
 
+        FreeOwnedState();
+
         MarshalUtils.TryReleaseStringHGlobal(language);
         language = null;
         MarshalUtils.TryReleaseStringHGlobal(initialPromptText);
@@ -392,15 +496,41 @@ public sealed class WhisperProcessor : IAsyncDisposable, IDisposable
             {
                 processingSemaphore.Wait(cancellationToken);
                 var state = IntPtr.Zero;
+                var stateIsOwned = options.ReuseState;
                 var processingContextHandle = default(GCHandle);
 
                 try
                 {
                     segmentIndex = 0;
-                    state = GetWhisperState();
+                    var stateInit = TimeSpan.Zero;
+                    if (stateIsOwned)
+                    {
+                        stateInit = EnsureOwnedState();
+                        state = ownedState;
+                    }
+                    else
+                    {
+                        var initStart = System.Diagnostics.Stopwatch.GetTimestamp();
+                        state = GetWhisperState();
+                        stateInit = System.Diagnostics.Stopwatch.GetElapsedTime(initStart);
+                    }
+
                     processingContextHandle = CreateProcessingContext(cancellationToken, out var processingParams);
 
+                    encoderBeginTicks = 0;
+                    decodeSteps = 0;
+                    passStartsInWindow = 0;
+                    randomSamplingPossible = 0;
+                    var fullStart = System.Diagnostics.Stopwatch.GetTimestamp();
                     var result = nativeWhisper.Whisper_Full_With_State(currentWhisperContext, state, processingParams, (IntPtr)pData, samples.Length);
+                    var fullElapsed = System.Diagnostics.Stopwatch.GetElapsedTime(fullStart);
+                    var firstEncoder = encoderBeginTicks;
+                    lastTimings = new WhisperProcessingTimings(
+                        stateInit,
+                        firstEncoder == 0 ? TimeSpan.Zero : TimeSpan.FromTicks((long)((firstEncoder - fullStart) * (double)TimeSpan.TicksPerSecond / System.Diagnostics.Stopwatch.Frequency)),
+                        fullElapsed,
+                        Volatile.Read(ref decodeSteps),
+                        Volatile.Read(ref randomSamplingPossible) != 0);
                     if (result != 0)
                     {
                         ThrowTaskCanceledIfCancellationRequested(cancellationToken);
@@ -416,7 +546,7 @@ public sealed class WhisperProcessor : IAsyncDisposable, IDisposable
                         processingContextHandle.Free();
                     }
 
-                    if (state != IntPtr.Zero)
+                    if (state != IntPtr.Zero && !stateIsOwned)
                     {
                         nativeWhisper.Whisper_Free_State(state);
                     }
@@ -680,6 +810,12 @@ public sealed class WhisperProcessor : IAsyncDisposable, IDisposable
             delegate* unmanaged[Cdecl]<IntPtr, byte> onWhisperAbortDelegate = &OnWhisperAbortStatic;
             whisperParams.OnAbort = (IntPtr)onWhisperAbortDelegate;
 
+            if (options.ReuseState)
+            {
+                delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, int, IntPtr, IntPtr, void> onLogitsFilterDelegate = &OnLogitsFilterStatic;
+                whisperParams.LogitsFilterCallback = (IntPtr)onLogitsFilterDelegate;
+            }
+
             if (options.OnProgressHandlers.Count > 0)
             {
                 delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int, IntPtr, void> onProgressDelegate = &OnProgressStatic;
@@ -702,6 +838,7 @@ public sealed class WhisperProcessor : IAsyncDisposable, IDisposable
         processingParams.OnEncoderBeginUserData = processingContextPtr;
         processingParams.OnAbortUserData = processingContextPtr;
         processingParams.OnProgressCallbackUserData = processingContextPtr;
+        processingParams.LogitsFilterCallbackData = processingContextPtr;
 
         return processingContextHandle;
     }
@@ -717,6 +854,32 @@ public sealed class WhisperProcessor : IAsyncDisposable, IDisposable
         return handle.Target as ProcessingContext
             ?? throw new Exception("Couldn't find processing context for user data");
     }
+
+#if !NETSTANDARD
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void OnLogitsFilterStatic(IntPtr ctx, IntPtr state, IntPtr tokens, int tokensCount, IntPtr logits, IntPtr userData)
+    {
+        // Called once per decoded step per live decoder (possibly from several threads when more than one decoder is live).
+        // A pass always starts with an empty token sequence; a second pass start without an encoder-begin in between is a
+        // temperature fallback (sampling uses the decoder-0 random generator, which whisper.cpp seeds only at state creation).
+        if (userData == IntPtr.Zero)
+        {
+            return;
+        }
+
+        var processor = (GCHandle.FromIntPtr(userData).Target as ProcessingContext)?.Processor;
+        if (processor is null)
+        {
+            return;
+        }
+
+        Interlocked.Increment(ref processor.decodeSteps);
+        if (tokensCount == 0 && Interlocked.Increment(ref processor.passStartsInWindow) > 1)
+        {
+            Volatile.Write(ref processor.randomSamplingPossible, 1);
+        }
+    }
+#endif
 
 #if !NETSTANDARD
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -779,6 +942,13 @@ public sealed class WhisperProcessor : IAsyncDisposable, IDisposable
         {
             return false;
         }
+
+        if (encoderBeginTicks == 0)
+        {
+            encoderBeginTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        }
+
+        Volatile.Write(ref passStartsInWindow, 0);
 
         var encoderBeginArgs = new EncoderBeginData();
         foreach (var handler in options.OnEncoderBeginEventHandlers)
