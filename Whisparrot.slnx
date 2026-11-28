@@ -4,6 +4,9 @@
     <Project Path="src/Whisparrot.Core/Whisparrot.Core.csproj" />
     <Project Path="src/Whisparrot.Infrastructure/Whisparrot.Infrastructure.csproj" />
   </Folder>
+  <Folder Name="/third_party/">
+    <Project Path="third_party/Whisper.net/Whisper.net.csproj" />
+  </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Whisparrot.Tests/Whisparrot.Tests.csproj" />
   </Folder>

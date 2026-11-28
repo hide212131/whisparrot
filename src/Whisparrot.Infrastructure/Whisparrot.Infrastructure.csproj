@@ -6,7 +6,8 @@
   <ItemGroup>
     <ProjectReference Include="..\Whisparrot.Core\Whisparrot.Core.csproj" />
     <!-- マネージド部分のみ。native の Runtime パッケージは App が参照し、exe へ埋め込む。 -->
-    <PackageReference Include="Whisper.net" Version="1.9.1" />
+    <!-- 固定版ソース（third_party/Whisper.net。上流 98278acc + 推論状態の所有の opt-in 変更）。native は App が Whisper.net.Runtime* で埋め込む。 -->
+    <ProjectReference Include="..\..\third_party\Whisper.net\Whisper.net.csproj" />
     <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0" />
   </ItemGroup>
