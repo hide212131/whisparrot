@@ -53,6 +53,12 @@ internal static class SegmentWorkerLoop
                     await WorkerProtocol.WriteJsonAsync(pipe, FrameType.Error, new ErrorInfo("準備済みの構成と一致しない要求です", RequestId: requestId), CancellationToken.None).ConfigureAwait(false);
                     continue;
                 }
+                if (!SegmentAudioContext.Covers(config.AudioContext, samples.Length))
+                {
+                    // 短縮したコンテキストを超える音声は末尾が黙って切り捨てられるので、通さない（状態は壊れていないので子は続ける）。
+                    await WorkerProtocol.WriteJsonAsync(pipe, FrameType.Error, new ErrorInfo("音声が準備済みの音声コンテキストを超えています", RequestId: requestId), CancellationToken.None).ConfigureAwait(false);
+                    continue;
+                }
                 var run = await engine.RecognizeAsync(samples).ConfigureAwait(false);
                 var t = new Dictionary<string, long>
                 {
@@ -64,6 +70,7 @@ internal static class SegmentWorkerLoop
                     ["state_inits"] = engine.StateInits,
                     ["state_resets"] = engine.StateResets,
                     ["samples"] = samples.Length,
+                    ["audio_ctx"] = config.AudioContext,
                     ["decode_steps"] = run.DecodeSteps,
                     ["random_sampling_possible"] = run.RandomSamplingPossible ? 1 : 0,
                 };

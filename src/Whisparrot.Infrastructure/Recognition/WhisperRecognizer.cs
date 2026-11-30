@@ -30,7 +30,8 @@ public sealed record WhisperRecognizerOptions(
 /// <param name="Threads">0 なら論理コア数から決める（一括認識と同じ式）。</param>
 /// <param name="PrepareLimit">準備（最初の起動着手から Ready まで。GPU→CPU の切替を含む）。既定 30 秒。</param>
 /// <param name="RequestLimit">要求（排他枠取得と Ready の後、送信開始から応答検証完了まで）。既定 30 秒。</param>
-public sealed record LocalSegmentOptions(Func<string> Language, int Threads = 0, TimeSpan? PrepareLimit = null, TimeSpan? RequestLimit = null)
+/// <param name="IntervalSeconds">区間長（秒）。指定すると、子の音声コンテキストを区間の実長に合わせて短縮する（<see cref="SegmentAudioContext"/>）。録音開始時（準備の時点）に取得して固定する。null なら短縮しない。</param>
+public sealed record LocalSegmentOptions(Func<string> Language, int Threads = 0, TimeSpan? PrepareLimit = null, TimeSpan? RequestLimit = null, Func<int>? IntervalSeconds = null)
 {
     public static readonly TimeSpan DefaultLimit = TimeSpan.FromSeconds(30);
 }
@@ -146,7 +147,8 @@ public sealed class WhisperRecognizer : IWarmableRecognizer
 
     private SegmentWorkerConfig? ResolveSegmentConfig() =>
         _options.Segment is { } so
-            ? new SegmentWorkerConfig(so.Language(), so.Threads > 0 ? so.Threads : Math.Max(1, Math.Min(8, Environment.ProcessorCount - 1)))
+            ? new SegmentWorkerConfig(so.Language(), so.Threads > 0 ? so.Threads : Math.Max(1, Math.Min(8, Environment.ProcessorCount - 1)),
+                so.IntervalSeconds is { } interval ? SegmentAudioContext.ForInterval(interval()) : 0)
             : null;
 
     private string ResolveModelPath() =>
@@ -236,7 +238,7 @@ public sealed class WhisperRecognizer : IWarmableRecognizer
             try
             {
                 var payload = WorkerProtocol.BuildRequest(new RequestHeader(config.Language, config.Threads, request.Pcm.Samples.Length, requestId), request.Pcm.Samples);
-                PerfTrace.Emit("request.send", worker.Id, new() { ["request"] = requestId, ["samples"] = request.Pcm.Samples.Length, ["bytes"] = payload.Length });
+                PerfTrace.Emit("request.send", worker.Id, new() { ["request"] = requestId, ["samples"] = request.Pcm.Samples.Length, ["bytes"] = payload.Length, ["audio_ctx"] = config.AudioContext });
                 await WorkerProtocol.WriteAsync(worker.Pipe, FrameType.Request, payload, linked.Token).ConfigureAwait(false);
                 var (type, body) = await WorkerProtocol.ReadAsync(worker.Pipe, linked.Token).ConfigureAwait(false);
                 switch (type)

@@ -59,8 +59,8 @@ internal static class VoiceEngineCommand
                     var id = snapshot.Recognition.Model;
                     return new ModelTarget(models.PathOf(id), models.CheckReady(id));
                 },
-                // 区間専用: 言語・スレッド数を録音開始時に固定し、推論状態までセッション内で再利用する。常駐・ファイル入力は従来の一括認識のまま。
-                Segment: new LocalSegmentOptions(() => snapshot.Recognition.Language)));
+                // 区間専用: 言語・スレッド数・音声コンテキスト（区間長から）を録音開始時に固定し、推論状態までセッション内で再利用する。常駐・ファイル入力は従来の一括認識のまま。
+                Segment: new LocalSegmentOptions(() => snapshot.Recognition.Language, IntervalSeconds: () => snapshot.Streaming.EffectiveLocalIntervalSeconds)));
             var recognition = new SettingsRecognizer(() => snapshot, protector, network, local);
             using var recorder = new WasapiRecorder(() => snapshot.MicrophoneId);
             using var coordinator = new SessionCoordinator(recorder, recognition, new NoInjector(), polisher, null, () => snapshot.Streaming);

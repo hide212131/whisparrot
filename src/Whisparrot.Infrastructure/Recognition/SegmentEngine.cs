@@ -114,14 +114,15 @@ internal sealed class WhisperSegmentProcessor : ISegmentProcessor
 {
     private readonly WhisperProcessor _processor;
 
-    public WhisperSegmentProcessor(WhisperFactory factory, string language, int threads)
+    public WhisperSegmentProcessor(WhisperFactory factory, string language, int threads, int audioContext = 0)
     {
-        _processor = factory.CreateBuilder()
+        var builder = factory.CreateBuilder()
             .WithLanguage(language)
             .WithThreads(threads)
             .WithNoContext()
-            .WithReusableState()
-            .Build();
+            .WithReusableState();
+        if (audioContext is > 0 and < SegmentAudioContext.ModelMax) builder.WithAudioContextSize(audioContext); // 短区間だけ。エンコーダーの入力を実長に合わせる（上限は既定と同じ）
+        _processor = builder.Build();
     }
 
     public TimeSpan InitState() => _processor.InitializeState();

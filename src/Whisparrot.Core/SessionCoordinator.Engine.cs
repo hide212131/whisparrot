@@ -19,7 +19,7 @@ public sealed partial class SessionCoordinator
     /// <summary>エンジンの区間長（秒）。ローカル認識は専用の設定（既定 12 秒、明示は 4〜20）、クラウドは共有の <see cref="StreamingSettings.IntervalSeconds"/>。</summary>
     internal static int EngineIntervalSeconds(StreamingSettings cfg, RecognitionEngine engine) =>
         engine == RecognitionEngine.Local
-            ? Math.Clamp(cfg.LocalIntervalSeconds ?? StreamingSettings.DefaultLocalIntervalSeconds, StreamingSettings.MinIntervalSeconds, StreamingSettings.MaxIntervalSeconds)
+            ? cfg.EffectiveLocalIntervalSeconds
             : cfg.IntervalSeconds;
 
     /// <summary>

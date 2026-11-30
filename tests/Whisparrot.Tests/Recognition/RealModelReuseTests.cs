@@ -81,12 +81,12 @@ public sealed class RealModelReuseTests
 
     private static int Threads => Math.Max(1, Math.Min(8, Environment.ProcessorCount - 1));
 
-    private static (SegmentEngine Engine, WhisperFactory Factory) NewEngine(string model, out TimeSpan factoryTime, out TimeSpan stateInit)
+    private static (SegmentEngine Engine, WhisperFactory Factory) NewEngine(string model, out TimeSpan factoryTime, out TimeSpan stateInit, int audioContext = 0)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var factory = WhisperFactory.FromPath(model);
         factoryTime = sw.Elapsed;
-        var engine = new SegmentEngine(new WhisperSegmentProcessor(factory, "ja", Threads));
+        var engine = new SegmentEngine(new WhisperSegmentProcessor(factory, "ja", Threads, audioContext));
         stateInit = engine.Prepare();
         return (engine, factory);
     }
@@ -167,6 +167,75 @@ public sealed class RealModelReuseTests
                 Report($"seconds={seconds} mode=per_request_state run={i} total_ms={total.TotalMilliseconds:0} state_init_ms={t.StateInit.TotalMilliseconds:0} pre_encode_ms={t.PreEncode.TotalMilliseconds:0} full_ms={t.Full.TotalMilliseconds:0}");
             }
         }
+    }
+
+    /// <summary>
+    /// 音声コンテキスト短縮の品質・時間の比較。同じ区間 PCM を、短縮なし（モデル既定）と短縮あり（区間長から）で認識し、文字単位の編集距離と推論時間（中央値）を数値で記録する。
+    /// 本文は WHISPARROT_TEST_TEXTS（任意）を指定したときだけそのファイルへ書く（コミットしない作業用）。WHISPARROT_TEST_INTERVALS は区間長（秒）のカンマ区切り、WHISPARROT_TEST_MARGIN は余白の比率の上書き（感度試験）。
+    /// </summary>
+    [Fact]
+    public async Task Compare_shortened_audio_context_with_the_default_shape()
+    {
+        if (!Configured(out var model, out var audio, out var runtime)) return;
+        SetupNative(runtime);
+        var wav = ReadWav(audio);
+        var intervals = (Env("WHISPARROT_TEST_INTERVALS") ?? "4,8,12,20").Split(',').Select(int.Parse).ToArray();
+        var texts = Env("WHISPARROT_TEST_TEXTS");
+        foreach (var seconds in intervals)
+        {
+            var ctx = SegmentAudioContext.ForInterval(seconds);
+            if (Env("WHISPARROT_TEST_MARGIN") is { } margin) // 余白（比率）の感度試験用。製品の値は SegmentAudioContext.ForInterval
+                ctx = Math.Min(SegmentAudioContext.ModelMax, (int)Math.Ceiling(seconds * SegmentAudioContext.StepsPerSecond * double.Parse(margin, CultureInfo.InvariantCulture) / 64) * 64);
+            var count = wav.Length / (seconds * 16000);
+            var chunks = Enumerable.Range(0, count).Select(i => Slice(wav, i * seconds, seconds)).ToList();
+            var tail = wav.Length - count * seconds * 16000;
+            if (tail >= 16000) chunks.Add(wav[(count * seconds * 16000)..]); // 停止末尾（区間長未満）
+            var baseline = new List<(string Text, double Ms, int Steps, bool Sampled)>();
+            var shortened = new List<(string Text, double Ms, int Steps, bool Sampled)>();
+            foreach (var (audioContext, sink) in new[] { (0, baseline), (ctx, shortened) })
+            {
+                var (engine, factory) = NewEngine(model, out _, out _, audioContext);
+                using (factory)
+                using (engine)
+                {
+                    await engine.RecognizeAsync(chunks[0]); // 暖機（計測に含めない）
+                    await engine.SettleAsync();
+                    foreach (var c in chunks)
+                    {
+                        Assert.True(SegmentAudioContext.Covers(audioContext, c.Length));
+                        var r = await engine.RecognizeAsync(c);
+                        sink.Add((r.Text, r.Full.TotalMilliseconds, r.DecodeSteps, r.RandomSamplingPossible));
+                        await engine.SettleAsync();
+                    }
+                }
+            }
+            int totalChars = 0, totalDist = 0, identical = 0;
+            for (var i = 0; i < chunks.Count; i++)
+            {
+                var d = Levenshtein(baseline[i].Text, shortened[i].Text);
+                totalChars += baseline[i].Text.Length;
+                totalDist += d;
+                if (d == 0) identical++;
+                Report($"quality seconds={seconds} chunk={i} samples={chunks[i].Length} base_chars={baseline[i].Text.Length} short_chars={shortened[i].Text.Length} edit_distance={d} base_steps={baseline[i].Steps} short_steps={shortened[i].Steps} base_sampled={(baseline[i].Sampled ? 1 : 0)} short_sampled={(shortened[i].Sampled ? 1 : 0)} base_full_ms={baseline[i].Ms:0} short_full_ms={shortened[i].Ms:0}");
+                if (texts is not null) File.AppendAllText(texts, $"[{seconds}s #{i} d={d}]\n  base : {baseline[i].Text}\n  short: {shortened[i].Text}\n");
+            }
+            double Median(List<(string Text, double Ms, int Steps, bool Sampled)> l) { var v = l.Select(x => x.Ms).Order().ToArray(); return v[v.Length / 2]; }
+            Report($"summary seconds={seconds} audio_ctx={ctx} chunks={chunks.Count} identical={identical} total_base_chars={totalChars} total_edit_distance={totalDist} base_median_full_ms={Median(baseline):0} short_median_full_ms={Median(shortened):0}");
+        }
+    }
+
+    private static int Levenshtein(string a, string b)
+    {
+        var prev = Enumerable.Range(0, b.Length + 1).ToArray();
+        for (var i = 1; i <= a.Length; i++)
+        {
+            var cur = new int[b.Length + 1];
+            cur[0] = i;
+            for (var j = 1; j <= b.Length; j++)
+                cur[j] = Math.Min(Math.Min(cur[j - 1] + 1, prev[j] + 1), prev[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1));
+            prev = cur;
+        }
+        return prev[b.Length];
     }
 
     private static void Report(string line)

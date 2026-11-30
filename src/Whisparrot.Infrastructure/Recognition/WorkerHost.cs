@@ -117,7 +117,7 @@ public static class WorkerHost
             try
             {
                 step = clock.ElapsedMilliseconds;
-                engine = new SegmentEngine(new WhisperSegmentProcessor(factory, config.Language, config.Threads));
+                engine = new SegmentEngine(new WhisperSegmentProcessor(factory, config.Language, config.Threads, config.AudioContext));
                 timings["build_ms"] = clock.ElapsedMilliseconds - step;
             }
             catch (Exception ex)
@@ -217,7 +217,11 @@ internal sealed record WorkerArgs(string PipeName, string Nonce, string Backend,
             segment = new SegmentWorkerConfig(
                 Opt("--language") ?? throw new ArgumentException("--language が必要です"),
                 int.TryParse(Opt("--threads"), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var threads) && threads > 0
-                    ? threads : throw new ArgumentException("--threads が不正です"));
+                    ? threads : throw new ArgumentException("--threads が不正です"),
+                Opt("--audio-ctx") is { } ctx
+                    ? int.TryParse(ctx, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var audioCtx) && audioCtx <= SegmentAudioContext.ModelMax
+                        ? audioCtx : throw new ArgumentException("--audio-ctx が不正です")
+                    : 0);
         return new WorkerArgs(
             Opt("--pipe") ?? throw new ArgumentException("--pipe が必要です"),
             Opt("--nonce") ?? throw new ArgumentException("--nonce が必要です"),

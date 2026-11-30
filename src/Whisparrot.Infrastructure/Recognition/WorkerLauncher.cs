@@ -3,7 +3,8 @@ using System.Diagnostics;
 namespace Whisparrot.Infrastructure.Recognition;
 
 /// <summary>エンジンのローカル認識用の子の構成。録音開始時に固定し、準備済み構成に一致する要求だけを子が受ける。</summary>
-internal sealed record SegmentWorkerConfig(string Language, int Threads);
+/// <param name="AudioContext">エンコーダーの音声コンテキスト長（0.02 秒単位、<see cref="SegmentAudioContext"/>）。0 ならモデル既定（30 秒相当）。</param>
+internal sealed record SegmentWorkerConfig(string Language, int Threads, int AudioContext = 0);
 
 internal sealed record WorkerStartInfo(string Backend, string PipeName, string Nonce, string ModelPath, SegmentWorkerConfig? Segment = null);
 
@@ -41,6 +42,7 @@ internal sealed class ProcessWorkerLauncher : IWorkerLauncher
             psi.ArgumentList.Add("--mode"); psi.ArgumentList.Add("segment");
             psi.ArgumentList.Add("--language"); psi.ArgumentList.Add(seg.Language);
             psi.ArgumentList.Add("--threads"); psi.ArgumentList.Add(seg.Threads.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            psi.ArgumentList.Add("--audio-ctx"); psi.ArgumentList.Add(seg.AudioContext.ToString(System.Globalization.CultureInfo.InvariantCulture));
         }
         var p = Process.Start(psi) ?? throw new InvalidOperationException("認識子を起動できません");
         JobObject.Assign(p);

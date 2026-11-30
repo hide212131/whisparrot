@@ -135,6 +135,9 @@ public sealed record StreamingSettings(bool Enabled, int IntervalSeconds = Strea
     public const int MaxIntervalSeconds = 20;
 
     public static StreamingSettings Default { get; } = new(false, DefaultIntervalSeconds);
+
+    /// <summary>ローカル認識の区間長（秒）。未指定は既定、範囲外は丸める。</summary>
+    public int EffectiveLocalIntervalSeconds => Math.Clamp(LocalIntervalSeconds ?? DefaultLocalIntervalSeconds, MinIntervalSeconds, MaxIntervalSeconds);
 }
 
 /// <summary>設計 §8.1 の config.json（schema 1）。</summary>
