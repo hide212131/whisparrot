@@ -14,11 +14,13 @@ public abstract record RecognitionSetup
     /// <summary>
     /// 認識を実行できる。<paramref name="Deadline"/> は認識開始から結果までの全体の期限で、null なら Coordinator は期限を設けない（ローカル）。
     /// 失敗は <see cref="RecognitionException"/>（メッセージは利用者向けの固定文言）、取消は <see cref="OperationCanceledException"/>。
+    /// <paramref name="WarmUpAsync"/> は認識の準備（任意）。エンジンモードだけが録音の開始時に呼び、失敗ならセッションを認識失敗で終える。
     /// </summary>
     public sealed record Ready(
         RecognitionEngine Engine,
         Func<RecognitionRequest, CancellationToken, Task<RecognitionResult>> RecognizeAsync,
-        TimeSpan? Deadline) : RecognitionSetup;
+        TimeSpan? Deadline,
+        Func<CancellationToken, Task>? WarmUpAsync = null) : RecognitionSetup;
 }
 
 /// <summary>現在の設定から認識の構えを作る。例外を投げない（投げた場合は Coordinator が Unconfigured 扱いにする）。</summary>
@@ -33,5 +35,6 @@ public sealed class FixedRecognitionSource(IRecognizer recognizer) : IRecognitio
     public RecognitionSetup Prepare() =>
         recognizer.CheckReady() is { } problem
             ? new RecognitionSetup.Unconfigured(problem)
-            : new RecognitionSetup.Ready(RecognitionEngine.Local, recognizer.RecognizeAsync, null);
+            : new RecognitionSetup.Ready(RecognitionEngine.Local, recognizer.RecognizeAsync, null,
+                recognizer is IWarmableRecognizer warmable ? warmable.WarmUpAsync : null);
 }

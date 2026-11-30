@@ -807,7 +807,8 @@ internal sealed class SettingsWindow : Window
             Autostart = _autostartBox.IsChecked == true,
             Updates = cur.Updates with { AutoCheck = _autoCheckBox.IsChecked == true, IncludePrerelease = _prereleaseBox.IsChecked == true },
             Streaming = new StreamingSettings(_streamingEnabled.IsChecked == true,
-                int.TryParse(_streamingInterval.Text.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var interval) ? interval : 0),
+                int.TryParse(_streamingInterval.Text.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var interval) ? interval : 0,
+                cur.Streaming.LocalIntervalSeconds), // 画面にないローカルエンジン用の区間長は保持する
             Hane = new HaneSettings(_haneEnabled.IsChecked == true, _haneRawFirst.IsChecked == true, _haneSendContext.IsChecked == true),
             Insertion = new InsertionSettings(cur.Insertion.Method, customKey, _appRouteItems.ToArray()),
         };

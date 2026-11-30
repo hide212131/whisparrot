@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO.Pipes;
 using Whisper.net;
 using Whisper.net.LibraryLoader;
@@ -30,13 +31,20 @@ public static class WorkerHost
 
     private static async Task<int> RunAsync(WorkerArgs opts, INativeResourceSource resources, string version)
     {
+        var timings = new Dictionary<string, long>();
+        var clock = Stopwatch.StartNew();
         var native = new NativeRuntime(resources, AppPaths.RuntimeCacheRoot, version, NativeRuntime.CurrentRid());
         var logs = new List<string>();
-        var (backendLabel, libraryName) = ConfigureNative(native, opts.Backend, logs);
+        var (backendLabel, libraryName) = ConfigureNative(native, opts.Backend, logs, timings);
+        timings["native_setup_ms"] = clock.ElapsedMilliseconds;
 
         await using var pipe = new NamedPipeClientStream(".", opts.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+        var step = clock.ElapsedMilliseconds;
         await pipe.ConnectAsync(10_000).ConfigureAwait(false);
+        timings["pipe_connect_ms"] = clock.ElapsedMilliseconds - step;
         await WorkerProtocol.WriteAsync(pipe, FrameType.Hello, Convert.FromHexString(opts.Nonce), CancellationToken.None).ConfigureAwait(false);
+
+        if (opts.Segment is { } segment) return await RunSegmentAsync(pipe, opts, segment, backendLabel, libraryName, logs, timings, clock).ConfigureAwait(false);
 
         WhisperFactory factory;
         try
@@ -83,6 +91,55 @@ public static class WorkerHost
         }
     }
 
+    /// <summary>
+    /// エンジンのローカル区間認識。Factory・Processor・推論状態を作ってから Ready を返し（状態の初期化に失敗したら Ready を返さない）、
+    /// 以後の要求は同じ状態で処理する。準備済みの言語・スレッド数と違う要求は受けない。復元できないエラーは Fatal で返して終了する。
+    /// </summary>
+    private static async Task<int> RunSegmentAsync(NamedPipeClientStream pipe, WorkerArgs opts, SegmentWorkerConfig config, string backendLabel, string libraryName,
+        List<string> logs, Dictionary<string, long> timings, Stopwatch clock)
+    {
+        var step = clock.ElapsedMilliseconds;
+        WhisperFactory factory;
+        try
+        {
+            factory = WhisperFactory.FromPath(opts.ModelPath);
+        }
+        catch (Exception ex)
+        {
+            await WorkerProtocol.WriteJsonAsync(pipe, FrameType.Error, new ErrorInfo($"モデルを読み込めません: {ex.Message}", Fatal: true), CancellationToken.None).ConfigureAwait(false);
+            return 2;
+        }
+        timings["factory_ms"] = clock.ElapsedMilliseconds - step;
+
+        using (factory)
+        {
+            SegmentEngine engine;
+            try
+            {
+                step = clock.ElapsedMilliseconds;
+                engine = new SegmentEngine(new WhisperSegmentProcessor(factory, config.Language, config.Threads, config.AudioContext));
+                timings["build_ms"] = clock.ElapsedMilliseconds - step;
+            }
+            catch (Exception ex)
+            {
+                await WorkerProtocol.WriteJsonAsync(pipe, FrameType.Error, new ErrorInfo($"Processor を作れません: {ex.Message}", Fatal: true), CancellationToken.None).ConfigureAwait(false);
+                return 3;
+            }
+
+            using (engine)
+            {
+                return await SegmentWorkerLoop.RunAsync(pipe, engine, config, state =>
+                {
+                    timings["state_init_ms"] = (long)state.TotalMilliseconds;
+                    timings["ready_total_ms"] = clock.ElapsedMilliseconds;
+                    try { timings["since_process_start_ms"] = (long)(DateTime.Now - Process.GetCurrentProcess().StartTime).TotalMilliseconds; } catch { }
+                    var effective = DetectBackend(backendLabel, logs);
+                    return new ReadyInfo(effective, libraryName, string.Join(" | ", logs.TakeLast(6)), timings);
+                }).ConfigureAwait(false);
+            }
+        }
+    }
+
     private static async Task<string> RecognizeAsync(WhisperFactory factory, RequestHeader header, float[] samples)
     {
         using var processor = factory.CreateBuilder()
@@ -101,8 +158,9 @@ public static class WorkerHost
     /// 埋め込み native を展開し、Whisper.net が展開先の whisper.dll を使うよう設定する。
     /// 要求バックエンドが埋め込まれていなければ CPU（要求が cpu のときは当然 CPU）。
     /// </summary>
-    private static (string BackendLabel, string Library) ConfigureNative(NativeRuntime native, string backend, List<string> logs)
+    private static (string BackendLabel, string Library) ConfigureNative(NativeRuntime native, string backend, List<string> logs, Dictionary<string, long> timings)
     {
+        var sw = Stopwatch.StartNew();
         var rel = native.WhisperDllRelative(backend);
         var label = backend;
         if (rel is null)
@@ -111,7 +169,10 @@ public static class WorkerHost
             label = "cpu";
         }
         native.Extract(label); // 要求バックエンドに必要な分だけ（壊れた GPU DLL が CPU の子を巻き込まない）
+        timings["extract_check_ms"] = sw.ElapsedMilliseconds;
+        var vc = sw.ElapsedMilliseconds;
         native.PreloadVcRuntime();
+        timings["vc_runtime_ms"] = sw.ElapsedMilliseconds - vc;
         // Whisper.net は LibraryPath の「ディレクトリ」を検索ルートとし、その下の runtimes/<backend>/<rid>/ を探す。
         // ファイル名部分は使われないので、展開ルートに置いた仮の名前を渡す。
         RuntimeOptions.LibraryPath = Path.Combine(native.Directory, "whisper.dll");
@@ -142,7 +203,7 @@ public static class WorkerHost
     }
 }
 
-internal sealed record WorkerArgs(string PipeName, string Nonce, string Backend, string ModelPath)
+internal sealed record WorkerArgs(string PipeName, string Nonce, string Backend, string ModelPath, SegmentWorkerConfig? Segment = null)
 {
     public static WorkerArgs Parse(string[] args)
     {
@@ -151,10 +212,21 @@ internal sealed record WorkerArgs(string PipeName, string Nonce, string Backend,
             var i = Array.IndexOf(args, name);
             return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
         }
+        SegmentWorkerConfig? segment = null;
+        if (Opt("--mode") == "segment")
+            segment = new SegmentWorkerConfig(
+                Opt("--language") ?? throw new ArgumentException("--language が必要です"),
+                int.TryParse(Opt("--threads"), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var threads) && threads > 0
+                    ? threads : throw new ArgumentException("--threads が不正です"),
+                Opt("--audio-ctx") is { } ctx
+                    ? int.TryParse(ctx, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var audioCtx) && audioCtx <= SegmentAudioContext.ModelMax
+                        ? audioCtx : throw new ArgumentException("--audio-ctx が不正です")
+                    : 0);
         return new WorkerArgs(
             Opt("--pipe") ?? throw new ArgumentException("--pipe が必要です"),
             Opt("--nonce") ?? throw new ArgumentException("--nonce が必要です"),
             Opt("--backend") ?? "cpu",
-            Opt("--model") ?? throw new ArgumentException("--model が必要です"));
+            Opt("--model") ?? throw new ArgumentException("--model が必要です"),
+            segment);
     }
 }

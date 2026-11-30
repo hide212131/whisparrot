@@ -156,6 +156,7 @@ public sealed partial class SessionCoordinator : IDisposable
             case IntakeEndedEvt i: OnIntakeEnded(i); break;
             case RecordingLimitEvt l: OnRecordingLimit(l); break;
             case StreamStopFailedEvt f: OnStreamStopFailed(f); break;
+            case EnginePreparedEvt w: OnEnginePrepared(w); break;
             case SegRecognizedEvt r: OnSegRecognized(r); break;
             case SegPolishedEvt p: OnSegPolished(p); break;
             case SegInjectedEvt i: OnSegInjected(i); break;

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO.Pipes;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
@@ -16,7 +17,24 @@ public sealed record WhisperRecognizerOptions(
     TimeSpan? StartupTimeout = null,
     TimeSpan? RecognizeTimeout = null,
     /// <summary>設定のモデル選択に追従する解決口（T09）。指定時は <see cref="ModelPath"/> / <see cref="ExpectedModelBytes"/> より優先。</summary>
-    Func<ModelTarget>? ModelResolver = null);
+    Func<ModelTarget>? ModelResolver = null,
+    /// <summary>指定するとエンジンのローカル区間認識専用の動作になる（<see cref="LocalSegmentOptions"/>）。常駐の一括認識・ファイル入力は指定しない。</summary>
+    LocalSegmentOptions? Segment = null);
+
+/// <summary>
+/// エンジンのローカル区間認識（設計: 実時間性能）。子は言語・スレッド数を固定してモデル・推論状態を準備し、準備済み構成に一致する要求だけを受ける。
+/// 認識は準備（<see cref="WhisperRecognizer.WarmUpAsync"/>）の後にだけ受け付け、子の再起動と GPU→CPU の切り替えは呼び出し側（セッション）が準備し直して行う。
+/// 監視期限はハング検出のための回収基準であり、区間の結果期限（区間確定から 24 秒）とは別。
+/// </summary>
+/// <param name="Language">認識言語。録音開始時（準備の時点）に取得して固定する。</param>
+/// <param name="Threads">0 なら論理コア数から決める（一括認識と同じ式）。</param>
+/// <param name="PrepareLimit">準備（最初の起動着手から Ready まで。GPU→CPU の切替を含む）。既定 30 秒。</param>
+/// <param name="RequestLimit">要求（排他枠取得と Ready の後、送信開始から応答検証完了まで）。既定 30 秒。</param>
+/// <param name="IntervalSeconds">区間長（秒）。指定すると、子の音声コンテキストを区間の実長に合わせて短縮する（<see cref="SegmentAudioContext"/>）。録音開始時（準備の時点）に取得して固定する。null なら短縮しない。</param>
+public sealed record LocalSegmentOptions(Func<string> Language, int Threads = 0, TimeSpan? PrepareLimit = null, TimeSpan? RequestLimit = null, Func<int>? IntervalSeconds = null)
+{
+    public static readonly TimeSpan DefaultLimit = TimeSpan.FromSeconds(30);
+}
 
 /// <summary>認識に使うモデル。<paramref name="NotReadyReason"/> が null でなければ録音を始めない（検証済みのファイルだけが認識に渡る）。</summary>
 public sealed record ModelTarget(string Path, string? NotReadyReason);
@@ -26,7 +44,7 @@ public sealed record ModelTarget(string Path, string? NotReadyReason);
 /// GPU 子の初期化失敗・異常終了・プロトコル不正は、子を変えて CPU で一度だけ再試行する。
 /// 取消（<see cref="CancellationToken"/>）は子の終了で実現し、孤児を残さない。
 /// </summary>
-public sealed class WhisperRecognizer : IRecognizer
+public sealed class WhisperRecognizer : IWarmableRecognizer
 {
     /// <summary>ggml-small.bin（Hugging Face ggerganov/whisper.cpp）のバイト数。</summary>
     public const long SmallModelBytes = 487_601_967;
@@ -37,6 +55,8 @@ public sealed class WhisperRecognizer : IRecognizer
     private readonly HashSet<string> _disabledBackends = [];
     private Worker? _worker;
     private bool _disposed;
+    private int _workerSeq;
+    private int _requestSeq;
 
     public WhisperRecognizer(WhisperRecognizerOptions options) : this(options, new ProcessWorkerLauncher()) { }
 
@@ -65,6 +85,77 @@ public sealed class WhisperRecognizer : IRecognizer
         try { KillWorker(); } finally { _gate.Release(); }
     }
 
+    /// <summary>
+    /// 待機中でも使用中でも子を回収する（セッション終了・取消・切断・終了用）。使用中の認識は取消で子ごと終わるはずなので、
+    /// <paramref name="wait"/> の間だけゲートを待ち、それでも解放されなければ待たずに子を終了する（その認識は失敗として返る）。
+    /// </summary>
+    public async Task ReleaseWorkerAsync(TimeSpan wait)
+    {
+        if (await _gate.WaitAsync(wait).ConfigureAwait(false))
+        {
+            try { KillWorker(); } finally { _gate.Release(); }
+        }
+        else KillWorker();
+    }
+
+    /// <summary>
+    /// 子の起動とモデルの読み込みを先に済ませる。起動・読み込みの失敗は <see cref="RecognitionException"/>。
+    /// GPU の失敗は認識と同じく CPU へ切り替え、最後の方式でも起動できなかったときだけ失敗にする。
+    /// </summary>
+    public async Task WarmUpAsync(CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var modelPath = ResolveModelPath();
+            var plan = BuildPlan();
+            var segment = ResolveSegmentConfig();
+            // 区間専用の準備は、最初の起動着手から Ready まで（GPU→CPU の切り替えを含む）を一つの監視期限で見る。
+            using var limit = _options.Segment is { } so ? new CancellationTokenSource(so.PrepareLimit ?? LocalSegmentOptions.DefaultLimit) : null;
+            using var linked = limit is null ? null : CancellationTokenSource.CreateLinkedTokenSource(ct, limit.Token);
+            var token = linked?.Token ?? ct;
+            for (var i = 0; i < plan.Count; i++)
+            {
+                try
+                {
+                    await EnsureWorkerAsync(plan[i], modelPath, segment, token).ConfigureAwait(false);
+                    return;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    KillWorker();
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    KillWorker();
+                    var timedOut = limit?.IsCancellationRequested == true;
+                    if (plan[i] != "cpu") _disabledBackends.Add(plan[i]);
+                    if (timedOut) PerfTrace.Emit("worker.prepare_timeout");
+                    if (i == plan.Count - 1 || timedOut)
+                        throw timedOut ? new RecognitionException("認識子の準備が監視期限を超えました", ex)
+                            : ex as RecognitionException ?? new RecognitionException($"認識子を準備できませんでした（{plan[i]}）: {ex.Message}", ex);
+                }
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private SegmentWorkerConfig? ResolveSegmentConfig() =>
+        _options.Segment is { } so
+            ? new SegmentWorkerConfig(so.Language(), so.Threads > 0 ? so.Threads : Math.Max(1, Math.Min(8, Environment.ProcessorCount - 1)),
+                so.IntervalSeconds is { } interval ? SegmentAudioContext.ForInterval(interval()) : 0)
+            : null;
+
+    private string ResolveModelPath() =>
+        _options.ModelResolver?.Invoke() is { } target
+            ? (target.NotReadyReason is null ? target.Path : throw new RecognitionException(target.NotReadyReason))
+            : _options.ModelPath;
+
     public string? CheckReady()
     {
         if (_options.ModelResolver is { } resolve) return resolve().NotReadyReason;
@@ -76,15 +167,16 @@ public sealed class WhisperRecognizer : IRecognizer
         return null;
     }
 
-    public async Task<RecognitionResult> RecognizeAsync(RecognitionRequest request, CancellationToken ct)
+    public Task<RecognitionResult> RecognizeAsync(RecognitionRequest request, CancellationToken ct) =>
+        _options.Segment is null ? RecognizeBatchAsync(request, ct) : RecognizeSegmentAsync(request, ct);
+
+    private async Task<RecognitionResult> RecognizeBatchAsync(RecognitionRequest request, CancellationToken ct)
     {
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            var modelPath = _options.ModelResolver?.Invoke() is { } target
-                ? (target.NotReadyReason is null ? target.Path : throw new RecognitionException(target.NotReadyReason))
-                : _options.ModelPath;
+            var modelPath = ResolveModelPath();
             var plan = BuildPlan();
             for (var i = 0; i < plan.Count; i++)
             {
@@ -118,6 +210,90 @@ public sealed class WhisperRecognizer : IRecognizer
         }
     }
 
+    /// <summary>
+    /// 区間専用の要求。準備済みの子へ一要求一応答で送り、再起動や CPU 再試行はしない（呼び出し側が準備し直す）。
+    /// 監視期限・EOF・プロトコル不整合・復元不能なエラーは子を回収して <see cref="RecognitionFaultException"/>。呼び出しの取消は子を終了して取消例外。
+    /// 結果期限（区間確定から）は呼び出し側の論理終端であり、ここには渡らない。
+    /// </summary>
+    private async Task<RecognitionResult> RecognizeSegmentAsync(RecognitionRequest request, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var worker = _worker;
+            if (worker?.Segment is not { } config || worker.Process.HasExited)
+            {
+                KillWorker(worker);
+                throw new RecognitionFaultException("認識子が準備されていません");
+            }
+            if (request.Language != config.Language) throw new RecognitionException("準備済みの言語と一致しない要求です");
+
+            var requestId = Interlocked.Increment(ref _requestSeq);
+            // 要求の監視期限: 排他枠の取得と Ready の後、要求の組み立て・送信を始める時点から、応答の読み取りと検証の完了まで。
+            using var monitor = new CancellationTokenSource(_options.Segment!.RequestLimit ?? LocalSegmentOptions.DefaultLimit);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, monitor.Token);
+            using var reg = linked.Token.Register(worker.Process.Kill); // 取消・監視期限はこの子だけを終了する
+            var started = Stopwatch.GetTimestamp();
+            try
+            {
+                var payload = WorkerProtocol.BuildRequest(new RequestHeader(config.Language, config.Threads, request.Pcm.Samples.Length, requestId), request.Pcm.Samples);
+                PerfTrace.Emit("request.send", worker.Id, new() { ["request"] = requestId, ["samples"] = request.Pcm.Samples.Length, ["bytes"] = payload.Length, ["audio_ctx"] = config.AudioContext });
+                await WorkerProtocol.WriteAsync(worker.Pipe, FrameType.Request, payload, linked.Token).ConfigureAwait(false);
+                var (type, body) = await WorkerProtocol.ReadAsync(worker.Pipe, linked.Token).ConfigureAwait(false);
+                switch (type)
+                {
+                    case FrameType.Result:
+                    {
+                        var info = WorkerProtocol.ParseJson<ResultInfo>(body);
+                        if (info.RequestId != requestId) throw new InvalidDataException("応答が要求と対応しません");
+                        var fields = new Dictionary<string, long> { ["request"] = requestId, ["rtt_ms"] = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, ["chars"] = info.Text.Length };
+                        foreach (var (k, v) in info.Timings ?? []) fields["c_" + k] = v;
+                        PerfTrace.Emit("response.recv", worker.Id, fields);
+                        LastBackend = info.Backend;
+                        LastWorkerDetail = $"library={worker.Ready.Library} log={worker.Ready.Detail}";
+                        return ToResult(info);
+                    }
+                    case FrameType.Error:
+                    {
+                        var info = WorkerProtocol.ParseJson<ErrorInfo>(body);
+                        if (info.RequestId != requestId) throw new InvalidDataException("応答が要求と対応しません");
+                        PerfTrace.Emit("response.error", worker.Id, new() { ["request"] = requestId, ["fatal"] = info.Fatal ? 1 : 0 });
+                        if (info.Fatal) throw new RecognitionFaultException(info.Message);
+                        throw new RecognitionException(info.Message); // 子の状態は復元済み。次の要求を受けられる
+                    }
+                    default:
+                        throw new InvalidDataException($"想定外のフレーム: {type}");
+                }
+            }
+            catch (RecognitionFaultException)
+            {
+                KillWorker(worker);
+                throw;
+            }
+            catch (RecognitionException)
+            {
+                throw;
+            }
+            catch (Exception) when (ct.IsCancellationRequested)
+            {
+                KillWorker(worker);
+                throw new OperationCanceledException(ct);
+            }
+            catch (Exception ex)
+            {
+                KillWorker(worker);
+                var timedOut = monitor.IsCancellationRequested;
+                PerfTrace.Emit(timedOut ? "worker.fault.request_timeout" : "worker.fault.io", worker.Id);
+                throw new RecognitionFaultException(timedOut ? "認識子の応答が監視期限を超えました" : $"認識子との通信に失敗しました: {ex.GetType().Name}", ex);
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     private List<string> BuildPlan()
     {
         var plan = new List<string>();
@@ -134,12 +310,7 @@ public sealed class WhisperRecognizer : IRecognizer
 
     private async Task<RecognitionResult> RunOnceAsync(string backend, string modelPath, RecognitionRequest request, CancellationToken ct)
     {
-        var worker = _worker;
-        if (worker is null || worker.Backend != backend || worker.ModelPath != modelPath || worker.Process.HasExited)
-        {
-            KillWorker();
-            worker = _worker = await StartWorkerAsync(backend, modelPath, ct).ConfigureAwait(false);
-        }
+        var worker = await EnsureWorkerAsync(backend, modelPath, null, ct).ConfigureAwait(false);
 
         var threads = Math.Max(1, Math.Min(8, Environment.ProcessorCount - 1));
         var payload = WorkerProtocol.BuildRequest(new RequestHeader(request.Language, threads, request.Pcm.Samples.Length), request.Pcm.Samples);
@@ -168,20 +339,49 @@ public sealed class WhisperRecognizer : IRecognizer
         }
     }
 
+    /// <summary>方式・モデルが同じ生きた子があれば再利用し、なければ作り直す（呼び出し側がゲートを持つ）。</summary>
+    private async Task<Worker> EnsureWorkerAsync(string backend, string modelPath, SegmentWorkerConfig? segment, CancellationToken ct)
+    {
+        var worker = _worker;
+        if (worker is null || worker.Backend != backend || worker.ModelPath != modelPath || worker.Segment != segment || worker.Process.HasExited)
+        {
+            KillWorker();
+            worker = await StartWorkerAsync(backend, modelPath, segment, ct).ConfigureAwait(false);
+            if (_disposed)
+            {
+                worker.Dispose(); // 起動の途中で破棄された: 取り残さない
+                throw new ObjectDisposedException(nameof(WhisperRecognizer));
+            }
+            _worker = worker;
+        }
+        return worker;
+    }
+
     private static RecognitionResult ToResult(ResultInfo r) => new(r.Text, r.Backend);
 
-    private async Task<Worker> StartWorkerAsync(string backend, string modelPath, CancellationToken ct)
+    private static NamedPipeServerStream CreatePipe(string pipeName)
     {
-        var pipeName = "whisparrot-" + Guid.NewGuid().ToString("N");
-        var nonceBytes = RandomNumberGenerator.GetBytes(16);
+        if (!OperatingSystem.IsWindows())
+            return new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous); // 開発・テスト用（Windows 以外は ACL なし）
         var security = new PipeSecurity();
         security.AddAccessRule(new PipeAccessRule(WindowsIdentity.GetCurrent().User!, PipeAccessRights.FullControl, AccessControlType.Allow));
-        var pipe = NamedPipeServerStreamAcl.Create(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+        return NamedPipeServerStreamAcl.Create(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous, 0, 0, security);
+    }
+
+    private async Task<Worker> StartWorkerAsync(string backend, string modelPath, SegmentWorkerConfig? segment, CancellationToken ct)
+    {
+        // macOS の名前付きパイプは Unix ドメインソケット（パスが長いと作れない）なので、Windows 以外は短い名前にする。
+        var pipeName = OperatingSystem.IsWindows() ? "whisparrot-" + Guid.NewGuid().ToString("N") : "wp" + Convert.ToHexString(RandomNumberGenerator.GetBytes(6)).ToLowerInvariant();
+        var nonceBytes = RandomNumberGenerator.GetBytes(16);
+        var pipe = CreatePipe(pipeName);
+        var workerId = Interlocked.Increment(ref _workerSeq);
+        var launchStart = Stopwatch.GetTimestamp();
         IWorkerProcess? process = null;
         try
         {
-            process = _launcher.Launch(new WorkerStartInfo(backend, pipeName, Convert.ToHexString(nonceBytes), modelPath));
+            PerfTrace.Emit("worker.launch", workerId, new() { ["segment"] = segment is null ? 0 : 1 });
+            process = _launcher.Launch(new WorkerStartInfo(backend, pipeName, Convert.ToHexString(nonceBytes), modelPath, segment));
             var startup = _options.StartupTimeout ?? TimeSpan.FromSeconds(120);
             using var timeout = new CancellationTokenSource(startup);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
@@ -194,12 +394,16 @@ public sealed class WhisperRecognizer : IRecognizer
                 var (type, body) = await WorkerProtocol.ReadAsync(pipe, linked.Token).ConfigureAwait(false);
                 if (type != FrameType.Hello || !CryptographicOperations.FixedTimeEquals(body, nonceBytes))
                     throw new InvalidDataException("認識子の nonce が一致しません");
+                PerfTrace.Emit("worker.hello", workerId, new() { ["since_launch_ms"] = (long)Stopwatch.GetElapsedTime(launchStart).TotalMilliseconds });
                 var (rtype, rbody) = await WorkerProtocol.ReadAsync(pipe, linked.Token).ConfigureAwait(false);
                 if (rtype == FrameType.Error) throw new RecognitionException(WorkerProtocol.ParseJson<ErrorInfo>(rbody).Message);
                 if (rtype != FrameType.Ready) throw new InvalidDataException($"想定外のフレーム: {rtype}");
                 var ready = WorkerProtocol.ParseJson<ReadyInfo>(rbody);
                 exitWatch.Cancel();
-                return new Worker(backend, modelPath, process, pipe, ready);
+                var fields = new Dictionary<string, long> { ["since_launch_ms"] = (long)Stopwatch.GetElapsedTime(launchStart).TotalMilliseconds };
+                foreach (var (k, v) in ready.Timings ?? []) fields["c_" + k] = v;
+                PerfTrace.Emit("worker.ready", workerId, fields);
+                return new Worker(workerId, backend, modelPath, segment, process, pipe, ready);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
@@ -226,9 +430,15 @@ public sealed class WhisperRecognizer : IRecognizer
 
     private void KillWorker()
     {
-        var w = _worker;
-        _worker = null;
-        w?.Dispose();
+        Interlocked.Exchange(ref _worker, null)?.Dispose();
+    }
+
+    /// <summary>対象の子だけを回収する。現在の子がすでに別の子に替わっていても、その子を巻き込まない。</summary>
+    private void KillWorker(Worker? target)
+    {
+        if (target is null) return;
+        Interlocked.CompareExchange(ref _worker, null, target);
+        target.Dispose();
     }
 
     public void Dispose()
@@ -237,8 +447,10 @@ public sealed class WhisperRecognizer : IRecognizer
         KillWorker();
     }
 
-    private sealed class Worker(string backend, string modelPath, IWorkerProcess process, NamedPipeServerStream pipe, ReadyInfo ready) : IDisposable
+    private sealed class Worker(int id, string backend, string modelPath, SegmentWorkerConfig? segment, IWorkerProcess process, NamedPipeServerStream pipe, ReadyInfo ready) : IDisposable
     {
+        public int Id { get; } = id;
+        public SegmentWorkerConfig? Segment { get; } = segment;
         public string Backend { get; } = backend;
         public string ModelPath { get; } = modelPath;
         public IWorkerProcess Process { get; } = process;

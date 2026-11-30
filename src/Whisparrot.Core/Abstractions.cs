@@ -41,7 +41,13 @@ public sealed record RecognitionRequest(PcmAudio Pcm, string Language = "ja");
 /// <param name="Backend">ワーカーが報告した実際の実行方式（例: "cpu"）。LoadedLibrary だけでなくログ照合を含む。</param>
 public sealed record RecognitionResult(string Text, string Backend);
 
-public sealed class RecognitionException(string message, Exception? inner = null) : Exception(message, inner);
+public class RecognitionException(string message, Exception? inner = null) : Exception(message, inner);
+
+/// <summary>
+/// ローカル認識の子が回収対象になった失敗（監視期限・EOF・プロトコル不整合・復元不能なネイティブエラー）。
+/// 認識側は子を終了済みで、エンジンモードのコーディネーターは区間を失敗で終端し、セッション中に一度だけ再準備する。
+/// </summary>
+public sealed class RecognitionFaultException(string message, Exception? inner = null) : RecognitionException(message, inner);
 
 /// <summary>ローカル認識。実装は子プロセスで隔離する。</summary>
 public interface IRecognizer : IDisposable
@@ -51,6 +57,13 @@ public interface IRecognizer : IDisposable
 
     /// <summary>認識する。取消は <paramref name="ct"/>。失敗は <see cref="RecognitionException"/>。</summary>
     Task<RecognitionResult> RecognizeAsync(RecognitionRequest request, CancellationToken ct);
+}
+
+/// <summary>先に認識の準備（子プロセス・モデルの読み込み）を済ませられる認識。エンジンモードが録音の開始と同時に呼び、最初の区間の待ちを短くする。</summary>
+public interface IWarmableRecognizer : IRecognizer
+{
+    /// <summary>準備する。準備できなければ <see cref="RecognitionException"/>、取消は <see cref="OperationCanceledException"/>。</summary>
+    Task WarmUpAsync(CancellationToken ct);
 }
 
 public enum InjectOutcome { Success, Failed }

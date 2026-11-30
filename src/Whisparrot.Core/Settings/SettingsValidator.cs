@@ -19,6 +19,9 @@ public static class SettingsValidator
         if (s.Streaming.IntervalSeconds is < StreamingSettings.MinIntervalSeconds or > StreamingSettings.MaxIntervalSeconds)
             Add("streaming.interval_seconds", $"{StreamingSettings.MinIntervalSeconds}〜{StreamingSettings.MaxIntervalSeconds} の整数で指定してください");
 
+        if (s.Streaming.LocalIntervalSeconds is { } local && local is < StreamingSettings.MinIntervalSeconds or > StreamingSettings.MaxIntervalSeconds)
+            Add("streaming.local_interval_seconds", $"{StreamingSettings.MinIntervalSeconds}〜{StreamingSettings.MaxIntervalSeconds} の整数で指定してください");
+
         ValidateInsertion(s.Insertion, Add);
 
         var cloud = s.Recognition.Cloud;

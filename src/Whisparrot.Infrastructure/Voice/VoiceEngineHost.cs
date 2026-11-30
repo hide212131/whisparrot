@@ -36,6 +36,12 @@ public sealed class VoiceEngineOptions
 
     /// <summary><c>capture.begin</c> を録音へ渡す直前に呼ぶ。設定をセッション開始時の状態へ固定するために使う（設計 §6）。</summary>
     public Action? BeforeCapture { get; init; }
+
+    /// <summary>
+    /// 認識の子プロセスを回収する。セッションが終わるたび（<c>session.end</c> を出した後・取消・切断を含む）と、接続が終わるときに呼ぶ。
+    /// 何度呼んでも効果は重ならない。次の <c>capture.begin</c> は直前の回収が終わってから受け付ける。
+    /// </summary>
+    public Func<Task>? ReleaseRecognizer { get; init; }
 }
 
 /// <summary>
@@ -51,6 +57,7 @@ public sealed class VoiceEngineHost(SessionCoordinator coordinator, VoiceEngineO
     private readonly VoiceEngineOptions _o = options ?? new();
     private readonly Channel<JsonObject> _outbox = Channel.CreateUnbounded<JsonObject>(new UnboundedChannelOptions { SingleReader = true });
     private EventSink? _active; // 読み取りスレッドとコーディネーターのスレッドの両方から見る
+    private Task _release = Task.CompletedTask; // 直近のセッション終了時の回収（_lock の下で読み書きする）
     private readonly object _lock = new();
 
     public async Task<int> RunAsync(VoiceHandoff handoff, CancellationToken ct)
@@ -94,6 +101,7 @@ public sealed class VoiceEngineHost(SessionCoordinator coordinator, VoiceEngineO
             _outbox.Writer.TryComplete();
             cts.Cancel();
             try { await writer.ConfigureAwait(false); } catch { }
+            await ReleaseRecognizerAsync().ConfigureAwait(false); // 認識の子を残さない
         }
         return ExitOk;
     }
@@ -114,6 +122,7 @@ public sealed class VoiceEngineHost(SessionCoordinator coordinator, VoiceEngineO
                         if (_active is not null) return; // 同時に一セッション
                         sink = _active = new EventSink(this, cmd.SessionId!);
                     }
+                    await PendingReleaseAsync().ConfigureAwait(false); // 前のセッションの子が消えてから始める
                     try { _o.BeforeCapture?.Invoke(); } catch { /* 設定を読み直せなくても直前の固定値で続ける */ }
                     coordinator.BeginCapture(sink, cmd.Context);
                     break;
@@ -153,7 +162,31 @@ public sealed class VoiceEngineHost(SessionCoordinator coordinator, VoiceEngineO
 
     private void Release(EventSink sink)
     {
-        lock (_lock) if (ReferenceEquals(_active, sink)) _active = null;
+        lock (_lock)
+        {
+            if (!ReferenceEquals(_active, sink)) return;
+            _release = StartRelease(); // 次の capture.begin はこの回収を待つ（_active を空ける前に記録する）
+            _active = null;
+        }
+    }
+
+    private Task StartRelease()
+    {
+        try { return _o.ReleaseRecognizer?.Invoke() ?? Task.CompletedTask; }
+        catch { return Task.CompletedTask; }
+    }
+
+    private async Task PendingReleaseAsync()
+    {
+        Task pending;
+        lock (_lock) pending = _release;
+        try { await pending.ConfigureAwait(false); } catch { }
+    }
+
+    private async Task ReleaseRecognizerAsync()
+    {
+        try { await PendingReleaseAsync().ConfigureAwait(false); } catch { }
+        try { await StartRelease().ConfigureAwait(false); } catch { }
     }
 
     /// <summary>1 セッション分のイベント。<c>eventNo</c> は 1 から連続し、<c>session.end</c> の後は何も出さない。コーディネーターのスレッドからだけ呼ばれる。</summary>
