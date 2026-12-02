@@ -10,6 +10,7 @@ namespace Whisparrot.Tests.Recognition;
 /// 親（<see cref="WhisperRecognizer"/> の区間専用の動作）と子の本体（<see cref="SegmentWorkerLoop"/>）を実パイプでつなぐ。ネイティブだけを偽の認識器にして、
 /// 「Ready は状態の初期化に成功してから」「子・モデル・状態は一セッションで一度」「要求と応答の対応」「復元不能は回収」を、プロトコルの両端で確かめる。
 /// </summary>
+[Collection("PerfTrace")] // PerfTrace.Sink は静的なので、差し替えるテスト同士は直列にする
 public sealed class SegmentPipelineTests : IDisposable
 {
     private readonly string _model = Path.Combine(Path.GetTempPath(), "whisparrot-model-" + Guid.NewGuid().ToString("N") + ".bin");
