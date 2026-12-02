@@ -173,11 +173,11 @@ public sealed record StreamingLimits
     /// <summary>区間確定から出力の終端までの保持上限。超えて新たに切れた区間は欠落として進む。</summary>
     public int MaxBufferedSegments { get; init; } = 8;
 
-    /// <summary>エンジンモードの区間入口の音量判定。区間の RMS とピークが<b>ともに</b>この値未満なら Whisper を呼ばず silent にする（約 -60 dBFS / -40 dBFS。
-    /// 実発話の区間 RMS は 0.03 前後で、その 1/30 まで下げた発話でもどちらかが閾値以上になる）。無音・低レベルの入力に Whisper が定型文を返すのを防ぐ。</summary>
-    public double SilentRms { get; init; } = 0.001;
+    /// <summary>エンジンモードの区間入口の音量判定。区間の RMS とピークが<b>ともに</b>この値未満なら Whisper を呼ばず silent にする（約 -66 dBFS / -46 dBFS。
+    /// 実発話の区間 RMS は 0.03 前後で、閾値はその約 1/60。1/30 まで下げた発話でも、どちらかが閾値以上になる）。無音・低レベルの入力に Whisper が定型文を返すのを防ぐ。</summary>
+    public double SilentRms { get; init; } = 0.0005;
 
-    public double SilentPeak { get; init; } = 0.01;
+    public double SilentPeak { get; init; } = 0.005;
 
     /// <summary>エンジンモードで 1 回の録音に割り当てる区間の上限（設計 §2.2）。</summary>
     public int MaxSegments { get; init; } = 512;

@@ -30,7 +30,7 @@ public sealed class VoiceEngineSilenceGateTests
     [Theory]
     [InlineData(0f)]
     [InlineData(0.0002f)]
-    [InlineData(-0.0009f)]
+    [InlineData(-0.0004f)]
     public async Task A_segment_below_both_thresholds_is_silent_and_never_reaches_the_recognizer(float level)
     {
         var (rig, calls) = Rig();
@@ -83,7 +83,7 @@ public sealed class VoiceEngineSilenceGateTests
         var (rig, calls) = Rig();
         await using var h = await VoiceTestHost.StartAsync(rig);
         var id = await h.BeginAsync();
-        rig.Segment(0.0015f); // RMS は閾値以上、ピークは未満
+        rig.Segment(0.0008f); // RMS は閾値以上、ピークは未満
         await UntilRaw(h, id, 1, "ok");
         Assert.Single(calls);
         await h.StopAsync(id);
@@ -122,10 +122,10 @@ public sealed class VoiceEngineSilenceGateTests
         Assert.Equal(0.5, level.Rms, 6);
         Assert.Equal(0.5, level.Peak, 6);
         Assert.Equal(default, SegmentLevel.Measure([]));
-        Assert.True(SegmentLevel.Measure([0f, 0f]).IsSilent(0.001, 0.01));
-        Assert.True(new SegmentLevel(0.0009, 0.009).IsSilent(0.001, 0.01));
-        Assert.False(new SegmentLevel(0.0011, 0.009).IsSilent(0.001, 0.01)); // RMS だけ超えても認識する
-        Assert.False(new SegmentLevel(0.0009, 0.011).IsSilent(0.001, 0.01)); // ピークだけ超えても認識する
-        Assert.False(new SegmentLevel(0.001, 0.01).IsSilent(0.001, 0.01));   // 閾値ちょうどは認識する
+        Assert.True(SegmentLevel.Measure([0f, 0f]).IsSilent(0.0005, 0.005));
+        Assert.True(new SegmentLevel(0.0004, 0.004).IsSilent(0.0005, 0.005));
+        Assert.False(new SegmentLevel(0.0006, 0.004).IsSilent(0.0005, 0.005)); // RMS だけ超えても認識する
+        Assert.False(new SegmentLevel(0.0004, 0.006).IsSilent(0.0005, 0.005)); // ピークだけ超えても認識する
+        Assert.False(new SegmentLevel(0.0005, 0.005).IsSilent(0.0005, 0.005)); // 閾値ちょうどは認識する
     }
 }
