@@ -9,6 +9,7 @@ namespace Whisparrot.Tests.Voice;
 /// エンジンのローカル認識の期限・回収・競合（偽時計・偽の認識器）。結果期限は区間確定から 24 秒、実行中の区間は論理終端するだけで認識の呼び出しは取り消さず、
 /// 応答を読み切って捨ててから次の区間へ進む。子の回収対象の失敗はセッション中に一度だけ再準備する。
 /// </summary>
+[Collection("PerfTrace")] // PerfTrace.Sink は静的なので、差し替えるテスト同士は直列にする
 public sealed class VoiceEngineLocalDeadlineTests
 {
     /// <summary>手で進める単調時計（<see cref="Stopwatch.Frequency"/> の刻み）。</summary>
@@ -381,10 +382,12 @@ public sealed class VoiceEngineLocalDeadlineTests
         }
         finally { PerfTrace.Sink = previous; }
         var names = events.Select(e => e.Name).ToHashSet();
-        foreach (var expected in new[] { "session.capture_begin", "recognizer.prepared", "segment.cut", "recognize.start", "recognize.done", "raw.emit" })
+        var expectedNames = new[] { "session.capture_begin", "recognizer.prepared", "segment.cut", "recognize.start", "recognize.done", "raw.emit" };
+        foreach (var expected in expectedNames)
             Assert.Contains(expected, names);
-        var allowed = new HashSet<string> { "interval_s", "local", "ok", "again", "seq", "samples", "loop_delay_ms", "queued_ms", "fault" };
-        Assert.All(events.Where(e => names.Contains(e.Name)), e => Assert.All(e.Fields.Keys, k => Assert.Contains(k, allowed)));
+        var allowed = new HashSet<string> { "interval_s", "local", "ok", "again", "seq", "samples", "loop_delay_ms", "queued_ms", "fault", "rms_ppm", "peak_ppm", "silent" };
+        Assert.All(events.Where(e => expectedNames.Contains(e.Name)), // 静的な Sink には並行する他のテスト（子プロセスの記録など）の事象も入る
+            e => Assert.All(e.Fields.Keys, k => Assert.Contains(k, allowed)));
         Assert.DoesNotContain(events, e => e.Name.Contains("文") || e.Fields.Keys.Any(k => k.Contains("文")));
     }
 }

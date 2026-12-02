@@ -111,6 +111,25 @@ public sealed class SegmentSplitter
     }
 }
 
+/// <summary>区間の PCM の大きさ（full scale を 1 とする RMS とピーク）。</summary>
+public readonly record struct SegmentLevel(double Rms, double Peak)
+{
+    public static SegmentLevel Measure(ReadOnlySpan<float> samples)
+    {
+        if (samples.IsEmpty) return default;
+        double acc = 0, peak = 0;
+        foreach (var v in samples)
+        {
+            acc += (double)v * v;
+            peak = Math.Max(peak, Math.Abs((double)v));
+        }
+        return new SegmentLevel(Math.Sqrt(acc / samples.Length), peak);
+    }
+
+    /// <summary>RMS とピークがともに閾値未満なら、発話の無い区間として認識を省く。どちらかが閾値以上なら認識する（NaN は無音扱いにしない）。</summary>
+    public bool IsSilent(double rmsThreshold, double peakThreshold) => Rms < rmsThreshold && Peak < peakThreshold;
+}
+
 /// <summary>区間の出力境界（設計 §4.2）。区間ごとに改行は入れず、連続する英数字の境界にだけ空白を 1 個補う。</summary>
 public static class SegmentJoin
 {
@@ -153,6 +172,12 @@ public sealed record StreamingLimits
 
     /// <summary>区間確定から出力の終端までの保持上限。超えて新たに切れた区間は欠落として進む。</summary>
     public int MaxBufferedSegments { get; init; } = 8;
+
+    /// <summary>エンジンモードの区間入口の音量判定。区間の RMS とピークが<b>ともに</b>この値未満なら Whisper を呼ばず silent にする（約 -60 dBFS / -40 dBFS。
+    /// 実発話の区間 RMS は 0.03 前後で、その 1/30 まで下げた発話でもどちらかが閾値以上になる）。無音・低レベルの入力に Whisper が定型文を返すのを防ぐ。</summary>
+    public double SilentRms { get; init; } = 0.001;
+
+    public double SilentPeak { get; init; } = 0.01;
 
     /// <summary>エンジンモードで 1 回の録音に割り当てる区間の上限（設計 §2.2）。</summary>
     public int MaxSegments { get; init; } = 512;

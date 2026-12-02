@@ -286,7 +286,22 @@ public sealed partial class SessionCoordinator
         var seg = new Seg(e.Segment.Sequence, e.Ts, e.Segment.Pcm); // 期限の起点は区間を確定した時点（イベントループの遅れを含めない）
         run.LastSeq = Math.Max(run.LastSeq, seg.Seq);
         run.Segs[seg.Seq] = seg;
-        PerfTrace.Emit("segment.cut", fields: new() { ["seq"] = seg.Seq, ["samples"] = e.Segment.Pcm.Samples.Length, ["loop_delay_ms"] = (long)Math.Max(0, (Now() - e.Ts) * 1000.0 / Stopwatch.Frequency) });
+        var level = SegmentLevel.Measure(e.Segment.Pcm.Samples);
+        var silent = run.Sink is not null && level.IsSilent(run.Limits.SilentRms, run.Limits.SilentPeak);
+        PerfTrace.Emit("segment.cut", fields: new()
+        {
+            ["seq"] = seg.Seq, ["samples"] = e.Segment.Pcm.Samples.Length, ["loop_delay_ms"] = (long)Math.Max(0, (Now() - e.Ts) * 1000.0 / Stopwatch.Frequency),
+            ["rms_ppm"] = (long)Math.Round(level.Rms * 1_000_000), ["peak_ppm"] = (long)Math.Round(level.Peak * 1_000_000), ["silent"] = silent ? 1 : 0,
+        });
+        if (silent)
+        {
+            // 発話の無い区間は認識せず、空の結果と同じ silent として連番順に送る（Whisper は無音にも定型文を返すため）。
+            seg.Pcm = null;
+            seg.State = SegState.Silent;
+            run.Empty++;
+            ScheduleStream(run);
+            return;
+        }
         // 論理終端済みでも認識の呼び出しがまだ PCM を持っている区間（ローカルの期限後）は、実処理が終わるまで保持枠に数える。
         var live = run.Segs.Values.Count(s => s != seg && s.State is not (SegState.Done or SegState.Dropped or SegState.Silent)) + HeldByRunningCalls(run);
         if (live >= run.Limits.MaxBufferedSegments) MarkDropped(run, seg, VoiceCodes.Overloaded); // 滞留の上限。連番は割り当て、PCM は解放する
