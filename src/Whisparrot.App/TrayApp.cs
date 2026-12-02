@@ -198,7 +198,9 @@ internal static class TrayApp
                 n.Kind is NoticeKind.Error or NoticeKind.Warning ? System.Windows.Forms.ToolTipIcon.Warning : System.Windows.Forms.ToolTipIcon.Info);
         });
         tray.BalloonTipClicked += (_, _) => { if (balloonOpensSettings) { balloonOpensSettings = false; OpenSettings(); } };
-        hotkey.Pressed += () => coordinator.Toggle();
+        // 前景が Hane のときは制御チャネルで Hane の音声コンポジションへ伝え、単体は始めない。それ以外・不通は従来どおり単体。
+        var router = new HotkeyRouter(new ForegroundProbe(), new HaneControlClient(), coordinator.Toggle);
+        hotkey.Pressed += () => _ = router.HandleAsync();
 
         // 適用範囲（設計 §3.2）: ホットキー・自動起動は設定画面の保存時に即時。モデル・マイクは次のセッションから。
         // プロキシは次の通信（クライアント生成）から。ここでは待機中の認識子だけを解放する。
