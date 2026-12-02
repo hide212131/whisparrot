@@ -23,6 +23,11 @@ internal sealed class PillWindow : Window
     private readonly Button _stop = MakeButton("■", "停止");
     private readonly Button _cancel = MakeButton("×", "取消");
     private readonly float[] _history = new float[5];
+    private readonly PillSpaceReserver _reserver = new(new ShellAppBarApi(), MarkerPath, RegisterWindowMessageW("whisparrot.pill.appbar"));
+
+    /// <summary>予約中の目印。異常終了で帯が残ったときに、次回起動で掃除する（<see cref="SweepStaleReservation"/>）。</summary>
+    internal static string MarkerPath { get; } =
+        System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "whisparrot", "pill-reserve.active");
 
     public event Action? StopClicked;
     public event Action? CancelClicked;
@@ -78,7 +83,9 @@ internal sealed class PillWindow : Window
             var ex = GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
             SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW));
             HwndSource.FromHwnd(hwnd)?.AddHook(NoActivateHook);
+            HwndSource.FromHwnd(hwnd)?.AddHook(AppBarHook);
         };
+        Closed += (_, _) => _reserver.Release();
         ShowState(SessionState.Idle);
     }
 
@@ -90,6 +97,23 @@ internal sealed class PillWindow : Window
             return new IntPtr(MA_NOACTIVATE);
         }
         return IntPtr.Zero;
+    }
+
+    private const int ABN_POSCHANGED = 1;
+
+    private IntPtr AppBarHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (_reserver.IsReserved && msg == _reserver.CallbackMessage && wParam.ToInt64() == ABN_POSCHANGED) _reserver.Refresh();
+        return IntPtr.Zero;
+    }
+
+    /// <summary>前回の異常終了で残った帯の予約を外す。起動時に一度だけ呼ぶ（UI スレッド）。</summary>
+    public void SweepStaleReservation()
+    {
+        var hwnd = new WindowInteropHelper(this).EnsureHandle();
+        var monitor = MonitorFromWindow(GetDesktopWindow(), 1 /* MONITOR_DEFAULTTOPRIMARY */);
+        var info = new MONITORINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<MONITORINFO>() };
+        if (GetMonitorInfoW(monitor, ref info)) _reserver.SweepStale(hwnd, info.rcMonitor);
     }
 
     private static Button MakeButton(string glyph, string name)
@@ -148,6 +172,7 @@ internal sealed class PillWindow : Window
                 Present();
                 break;
             default:
+                _reserver.Release(); // 表示の終了と対で、帯を元の作業領域へ戻す
                 Hide();
                 break;
         }
@@ -181,16 +206,18 @@ internal sealed class PillWindow : Window
         var hwnd = new WindowInteropHelper(this).EnsureHandle();
         // 録音開始時の前景ウィンドウのあるモニターの作業領域の下中央、24 DIP 上。
         var target = GetForegroundWindow();
-        var monitor = MonitorFromWindow(target == IntPtr.Zero ? hwnd : target, 2 /* MONITOR_DEFAULTTOPRIMARY */);
+        var monitor = MonitorFromWindow(target == IntPtr.Zero ? hwnd : target, 2 /* MONITOR_DEFAULTTONEAREST */);
         var info = new MONITORINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<MONITORINFO>() };
         if (!GetMonitorInfoW(monitor, ref info)) return;
-        var dpi = GetDpiForWindow(hwnd);
-        var scale = (dpi == 0 ? 96 : dpi) / 96.0;
+        // 表示先モニターの DPI（ウィンドウが前回あったモニターのものではない）。
+        var dpi = GetDpiForMonitor(monitor, 0 /* MDT_EFFECTIVE_DPI */, out var dpiX, out _) == 0 && dpiX != 0 ? dpiX : 96;
+        var scale = dpi / 96.0;
         int w = (int)Math.Round(Width * scale), h = (int)Math.Round(Height * scale);
         var work = info.rcWork;
-        var x = work.Left + ((work.Right - work.Left) - w) / 2;
-        var y = work.Bottom - h - (int)Math.Round(24 * scale);
+        var (x, y) = PillPlacement.Position(work, w, h, scale);
         Show(); // ShowActivated=false
         SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        // 帯の高さは実際のウィンドウの上端から（下の余白込み）。位置は動かさない。
+        if (GetWindowRect(hwnd, out var actual)) _reserver.Reserve(hwnd, info.rcMonitor, PillPlacement.Thickness(work.Bottom, actual.Top));
     }
 }
