@@ -58,6 +58,7 @@ internal static class TrayApp
         var coordinator = new SessionCoordinator(recorder, recognition, injector, polisher, haneLink, () => settings.Current.Streaming);
 
         var pill = new PillWindow();
+        pill.SweepStaleReservation();
         var hotkey = new HotkeyService();
         using var tray = new System.Windows.Forms.NotifyIcon
         {
