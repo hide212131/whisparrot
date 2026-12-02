@@ -9,7 +9,7 @@ namespace Whisparrot.Infrastructure.Hane;
 /// Hane の制御チャネル。名前付きパイプ <c>hane-voice-control</c>、1 接続で 1 要求・1 応答、改行区切りの JSON（UTF-8）。
 /// 要求 <c>{"command":"toggle"}</c>、応答 <c>{"result":"started|stopped|error"}</c>。
 /// </summary>
-internal sealed class HaneControlClient(string pipeName = HaneControlClient.DefaultPipeName) : IHaneControlClient
+public sealed class HaneControlClient(string pipeName = HaneControlClient.DefaultPipeName) : IHaneControlClient
 {
     public const string DefaultPipeName = "hane-voice-control";
 

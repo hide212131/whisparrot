@@ -28,7 +28,7 @@ internal sealed class ForegroundProbe : IForegroundProbe
         {
             var sb = new StringBuilder(1024);
             var size = sb.Capacity;
-            return QueryFullProcessImageNameW(h, 0, sb, ref size) ? Path.GetFileName(sb.ToString(0, size)) : null;
+            return QueryFullProcessImageNameW(h, 0, sb, ref size) ? System.IO.Path.GetFileName(sb.ToString(0, size)) : null;
         }
         finally { CloseHandle(h); }
     }

@@ -92,7 +92,7 @@ public sealed class HotkeyRouterTests
     [Fact]
     public async Task Pipe_client_round_trips_one_request_and_one_response()
     {
-        var name = "hane-voice-control-test-" + Guid.NewGuid().ToString("N");
+        var name = "hvc-t-" + Guid.NewGuid().ToString("N")[..8];
         await using var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
         var serving = Task.Run(async () =>
         {
@@ -112,7 +112,7 @@ public sealed class HotkeyRouterTests
     [Fact]
     public async Task Pipe_client_returns_null_when_nothing_is_listening()
     {
-        var result = await new HaneControlClient("hane-voice-control-absent-" + Guid.NewGuid().ToString("N")).ToggleAsync(TimeSpan.FromMilliseconds(300));
+        var result = await new HaneControlClient("hvc-a-" + Guid.NewGuid().ToString("N")[..8]).ToggleAsync(TimeSpan.FromMilliseconds(300));
         Assert.Null(result);
     }
 }
