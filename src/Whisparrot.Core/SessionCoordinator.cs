@@ -164,6 +164,11 @@ public sealed partial class SessionCoordinator : IDisposable
             case SegPolishedEvt p: OnSegPolished(p); break;
             case SegInjectedEvt i: OnSegInjected(i); break;
             case StreamTickEvt t: OnStreamTick(t); break;
+            case ContFinalEvt f: OnContFinal(f); break;
+            case ContPartialEvt p: OnContPartial(p); break;
+            case ContNoteEvt n: OnContNote(n); break;
+            case ContFailedEvt f: OnContFailed(f); break;
+            case ContLostEvt l: OnContLost(l); break;
             case CancelEvt: OnCancel(); break;
             case RetryEvt: OnRetry(); break;
             case RecorderFailedEvt f: OnRecorderFailedEvt(f); break;
@@ -209,7 +214,10 @@ public sealed partial class SessionCoordinator : IDisposable
         _sessionId++;
         BeginRecoveryScope();
         var target = CaptureTarget();
-        if (TryBeginStreaming((RecognitionSetup.Ready)setup, target)) return;
+        var ready = (RecognitionSetup.Ready)setup;
+        var fallback = ready.Fallback;
+        if (TryBeginContinuous(ready, target, ref fallback)) return; // 連続認識（Nemotron）。streaming.enabled には従わない
+        if (TryBeginStreaming(ready, target)) return;
         try
         {
             _recorder.Start();
@@ -226,6 +234,7 @@ public sealed partial class SessionCoordinator : IDisposable
         _polish = PreparePolish();
         SetState(SessionState.Recording);
         Log("recording", "started");
+        AnnounceFallback(fallback); // 選んだ認識が使えず、この回だけ Whisper で認識する場合の通知・診断・ピル表示
         StartHaneContext(target); // マイク開始後に非同期で取得する。録音開始は待たせない
     }
 
@@ -235,9 +244,9 @@ public sealed partial class SessionCoordinator : IDisposable
         catch { return null; } // 記録できなければ従来の「投入時点の前景」へ倒す
     }
 
-    private RecognitionSetup PrepareRecognition()
+    private RecognitionSetup PrepareRecognition(bool forEngine = false)
     {
-        try { return _recognition.Prepare(); }
+        try { return forEngine ? _recognition.PrepareBatch() : _recognition.Prepare(); }
         catch { return new RecognitionSetup.Unconfigured("認識の設定を読み込めません"); }
     }
 
@@ -562,7 +571,7 @@ public sealed partial class SessionCoordinator : IDisposable
     private void SetState(SessionState state)
     {
         _state = state;
-        if (state is SessionState.Idle or SessionState.Failed) ClearHaneSession(); // 再試行は従来入力（利用者の明示操作）
+        if (state is SessionState.Idle or SessionState.Failed) { ClearHaneSession(); ClearLive(); } // 再試行は従来入力（利用者の明示操作）
         StateChanged?.Invoke(Snapshot);
     }
 

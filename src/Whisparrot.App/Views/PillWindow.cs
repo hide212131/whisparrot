@@ -26,6 +26,8 @@ internal sealed class PillWindow : Window
     private readonly System.Windows.Threading.DispatcherTimer _autoHide = new() { Interval = TimeSpan.FromSeconds(6) };
     private readonly float[] _history = new float[5];
     private CancelMode _cancelMode = CancelMode.Cancel;
+    private SessionState _state = SessionState.Idle;
+    private LiveRecognition _live = LiveRecognition.None;
 
     /// <summary>×の意味。回収表示中の×は本文を破棄せず（ピルを隠すだけ・再投入の確認待ちを取り消すだけ）、破棄は「入力結果」から明示する。</summary>
     private enum CancelMode { Cancel, HidePill, CancelReinject }
@@ -137,6 +139,7 @@ internal sealed class PillWindow : Window
     /// <summary>UI スレッドから呼ぶ。Idle で隠し、それ以外は表示する（フォーカスは奪わない）。</summary>
     public void ShowState(SessionState state, RecognitionEngine? engine = null, RecoveryView? recovery = null)
     {
+        _state = state;
         _autoHide.Stop();
         _cancelMode = CancelMode.Cancel;
         _results.Visibility = Visibility.Collapsed;
@@ -152,10 +155,11 @@ internal sealed class PillWindow : Window
                 _stop.Visibility = Visibility.Visible;
                 Array.Clear(_history);
                 Redraw();
+                ApplyRecordingLive();
                 Present();
                 break;
             case SessionState.Recognizing:
-                SetLabel(engine == RecognitionEngine.Cloud ? "クラウド認識中" : "認識中", cancelEnabled: true);
+                SetLabel(engine == RecognitionEngine.Cloud ? "クラウド認識中" : _live.Note == RecognitionNote.WhisperFallback ? "Whisper で認識中" : "認識中", cancelEnabled: true);
                 Present();
                 break;
             case SessionState.Polishing:
@@ -169,7 +173,7 @@ internal sealed class PillWindow : Window
                 break;
             case SessionState.Flushing:
                 // ストリーミングの停止後。録音中は従来のマイクレベルだけで、残りの処理を知らせるのはここだけ（設計 §4.3）。
-                SetLabel("残りを入力中", cancelEnabled: true);
+                SetLabel(LagNote(_live.Note) ? "残りを認識中" : "残りを入力中", cancelEnabled: true);
                 Present();
                 break;
             case SessionState.Failed:
@@ -182,6 +186,65 @@ internal sealed class PillWindow : Window
             default:
                 ShowIdle(recovery);
                 break;
+        }
+    }
+
+    private static bool LagNote(RecognitionNote n) => n is RecognitionNote.Preparing or RecognitionNote.CatchingUp or RecognitionNote.Behind;
+
+    /// <summary>
+    /// 認識の状況（Nemotron の準備中・遅れ・フォールバック・暫定文）を示す。UI スレッドから呼ぶ。録音中・停止後の残り処理中だけ表示を変え、
+    /// それ以外の状態では値を覚えるだけ（状態の切り替えで文言を決める）。
+    /// </summary>
+    public void ShowLive(LiveRecognition live)
+    {
+        _live = live;
+        if (_state == SessionState.Recording) ApplyRecordingLive();
+        else if (_state == SessionState.Flushing) SetLabel(LagNote(live.Note) ? "残りを認識中" : "残りを入力中", cancelEnabled: true);
+    }
+
+    /// <summary>録音中の中央表示。注記（準備中・追いつき中・遅れ）があれば文言、なければ暫定文の末尾、どちらもなければレベル（Whisper フォールバック中は小さく添える）。</summary>
+    private void ApplyRecordingLive()
+    {
+        _levels.HorizontalAlignment = HorizontalAlignment.Stretch;
+        _label.HorizontalAlignment = HorizontalAlignment.Center;
+        string? text = _live.Note switch
+        {
+            RecognitionNote.Preparing => "認識を準備中",
+            RecognitionNote.CatchingUp => "追いつき中",
+            RecognitionNote.Behind => "認識が遅れています",
+            _ => null,
+        };
+        if (text is null && _live.Partial is { Length: > 0 } partial)
+            text = (partial.Length > 10 ? "…" + partial[^10..] : partial);
+        if (text is not null)
+        {
+            _levels.Visibility = Visibility.Collapsed;
+            _label.Visibility = Visibility.Visible;
+            _label.Text = text;
+            _label.ToolTip = _live.Note switch
+            {
+                RecognitionNote.Preparing => "認識を準備しています。録音は続き、準備でき次第、遅れた音声を先に認識します",
+                RecognitionNote.CatchingUp => "遅れた音声を実時間より速く認識しています",
+                RecognitionNote.Behind => "認識が実時間に間に合っていません。遅れが 32 秒に達すると録音を止めます",
+                _ => null,
+            };
+            AutomationProperties.SetName(_label, text);
+        }
+        else if (_live.Note == RecognitionNote.WhisperFallback)
+        {
+            _levels.Visibility = Visibility.Visible;
+            _levels.HorizontalAlignment = HorizontalAlignment.Left;
+            _label.Visibility = Visibility.Visible;
+            _label.HorizontalAlignment = HorizontalAlignment.Right;
+            _label.Text = "Whisper";
+            _label.ToolTip = "Nemotron を使えないため、この回は Whisper で認識します";
+            AutomationProperties.SetName(_label, "Whisper で認識");
+        }
+        else
+        {
+            _levels.Visibility = Visibility.Visible;
+            _label.Visibility = Visibility.Collapsed;
+            _label.ToolTip = null;
         }
     }
 

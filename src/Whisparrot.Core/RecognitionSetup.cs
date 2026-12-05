@@ -15,18 +15,30 @@ public abstract record RecognitionSetup
     /// 認識を実行できる。<paramref name="Deadline"/> は認識開始から結果までの全体の期限で、null なら Coordinator は期限を設けない（ローカル）。
     /// 失敗は <see cref="RecognitionException"/>（メッセージは利用者向けの固定文言）、取消は <see cref="OperationCanceledException"/>。
     /// <paramref name="WarmUpAsync"/> は認識の準備（任意）。エンジンモードだけが録音の開始時に呼び、失敗ならセッションを認識失敗で終える。
+    /// <paramref name="Continuous"/> は単体モードの連続認識（Nemotron、設計 §2）。あれば単体の通常録音は一括・区間認識の代わりにこちらへ PCM を流す。
+    /// <paramref name="Fallback"/> は、選んだ認識が使えずこの回だけ別の認識（Whisper）へ切り替えたときの理由。設定は書き換えない。
+    /// <paramref name="BatchProblem"/> は <paramref name="Continuous"/> があるとき、Whisper（一括認識）へ切り替えられない理由を返す（切り替えられるなら null）。
     /// </summary>
     public sealed record Ready(
         RecognitionEngine Engine,
         Func<RecognitionRequest, CancellationToken, Task<RecognitionResult>> RecognizeAsync,
         TimeSpan? Deadline,
-        Func<CancellationToken, Task>? WarmUpAsync = null) : RecognitionSetup;
+        Func<CancellationToken, Task>? WarmUpAsync = null,
+        IContinuousRecognizer? Continuous = null,
+        RecognitionFallback? Fallback = null,
+        Func<string?>? BatchProblem = null) : RecognitionSetup;
 }
+
+/// <summary>選んだ認識（Nemotron）が使えず、この回だけ Whisper を使う。<paramref name="Notice"/> は利用者向け、<paramref name="Code"/> は診断の理由コード。</summary>
+public sealed record RecognitionFallback(string Notice, string Code);
 
 /// <summary>現在の設定から認識の構えを作る。例外を投げない（投げた場合は Coordinator が Unconfigured 扱いにする）。</summary>
 public interface IRecognitionSource
 {
     RecognitionSetup Prepare();
+
+    /// <summary>一括・区間の認識（エンジンモード voice/1・ファイル入力）用。連続認識は単体の通常録音専用なので、既定は <see cref="Prepare"/> と同じで、連続認識を選ぶ実装は従来の認識を返す。</summary>
+    RecognitionSetup PrepareBatch() => Prepare();
 }
 
 /// <summary>既存の単一認識（ローカル）をそのまま構えにする。<see cref="IRecognizer.CheckReady"/> と認識呼出しへ委譲し、追加の期限は設けない。</summary>

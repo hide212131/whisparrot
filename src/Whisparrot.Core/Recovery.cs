@@ -41,6 +41,16 @@ public static class RecoveryCodes
     public const string PolishNotApplied = "polish_not_applied";
     public const string AutoStopped = "auto_stopped";
 
+    // 単体の連続認識（Nemotron）。フォールバック・障害・遅れ・音声欠落を診断ログに固定コードで残す（本文・パス・例外の自由文は含めない）。
+    public const string NemotronModelMissing = "nemotron_model_missing";
+    public const string NemotronModelInvalid = "nemotron_model_invalid";
+    public const string NemotronModelDownloading = "nemotron_model_downloading";
+    public const string NemotronWorkerMissing = "nemotron_worker_missing";
+    public const string NemotronWorkerFailed = "nemotron_worker_failed";
+    public const string NemotronHaneLinked = "nemotron_hane_linked";
+    public const string RecognitionBehind = "recognition_behind";
+    public const string AudioLost = "audio_lost";
+
     public const string Unknown = "unknown_code";
 
     private static readonly HashSet<string> Known =
@@ -48,6 +58,8 @@ public static class RecoveryCodes
         TargetMissing, TargetChanged, TargetNotEditable, RouteUnavailable, ModifierTimeout, ClipboardBusy, ClipboardWriteFailed,
         PasteTimeout, PasteSendFailed, KeySendFailed, OutputDeadline, RetryDeadline, DeliveryUnconfirmed, ClipboardRestoreFailed, InternalError,
         HaneRejected, HaneUnconfirmed, PolishNotApplied, AutoStopped,
+        NemotronModelMissing, NemotronModelInvalid, NemotronModelDownloading, NemotronWorkerMissing, NemotronWorkerFailed, NemotronHaneLinked,
+        RecognitionBehind, AudioLost,
     ];
 
     /// <summary>未知の外部コード・自由文は <see cref="Unknown"/> に集約する（ログへ自由文を出さない）。</summary>
@@ -76,6 +88,14 @@ public static class RecoveryCodes
         HaneUnconfirmed => "Hane への入力結果を確認できません",
         PolishNotApplied => "整文結果は反映されていません（原文は文書にあります）",
         AutoStopped => "自動入力を止めました",
+        NemotronModelMissing => "Nemotron のモデルが未取得です",
+        NemotronModelInvalid => "Nemotron のモデルが壊れています",
+        NemotronModelDownloading => "Nemotron のモデルを取得中です",
+        NemotronWorkerMissing => "Nemotron の認識ワーカーが見つかりません",
+        NemotronWorkerFailed => "Nemotron の認識ワーカーが使えません",
+        NemotronHaneLinked => "Hane 連携中は Nemotron を使えません",
+        RecognitionBehind => "認識が遅れています",
+        AudioLost => "音声が欠けました",
         null => "",
         _ => "入力できませんでした",
     };

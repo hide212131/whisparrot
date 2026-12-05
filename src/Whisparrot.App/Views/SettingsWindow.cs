@@ -8,11 +8,15 @@ using Whisparrot.Infrastructure.Audio;
 using Whisparrot.Infrastructure.ChatGpt;
 using Whisparrot.Infrastructure.Models;
 using Whisparrot.Infrastructure.Network;
+using Whisparrot.Infrastructure.Nemotron;
 using Whisparrot.Infrastructure.Recognition;
 using Whisparrot.Infrastructure.Settings;
 using Whisparrot.Infrastructure.Update;
 
 namespace Whisparrot.App.Views;
+
+/// <summary>設定画面が使う Nemotron の部品（モデル取得とワーカーの状態）。null なら Nemotron の項目を出さない。</summary>
+internal sealed record NemotronSettingsParts(ModelManager Models, NemotronEngine Engine);
 
 /// <summary>
 /// 設計 §6.2 の項目を操作できる最小限の設定ウィンドウ（見た目・アクセシビリティの完成は T14）。
@@ -48,6 +52,10 @@ internal sealed class SettingsWindow : Window
     private readonly ProgressBar _progress = new() { Height = 10, Minimum = 0, Maximum = 100, Visibility = Visibility.Collapsed };
     private readonly TextBlock _backend = new();
     private CancellationTokenSource? _download;
+    private readonly NemotronSettingsParts? _nemo;
+    private readonly CheckBox _useNemotron = new() { Content = "Nemotron のストリーミング認識を使う（単体モードの録音中に認識し、確定した発話から入力します）" };
+    private readonly TextBlock _nemoStatus = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0), TextWrapping = TextWrapping.Wrap };
+    private readonly Button _nemoButton = new() { Content = "取得", Padding = new Thickness(10, 1, 10, 1), IsEnabled = false };
 
     private readonly RadioButton _engLocal = new() { Content = "ローカル（この PC で認識。音声は送信しません）", GroupName = "eng" };
     private readonly RadioButton _engCloud = new() { Content = "クラウド（OpenAI 互換の文字起こし API へ音声を送信）", GroupName = "eng" };
@@ -105,9 +113,9 @@ internal sealed class SettingsWindow : Window
 
     public SettingsWindow(SettingsService settings, ISecretProtector protector, ModelManager models, NetworkContext network, ChatGptAuthService chatGpt,
         AutostartService autostart, Func<Hotkey, (bool Ok, int Error)> tryHotkey, Func<Hotkey?> adoptedHotkey, Func<string?> backendText, string? notice, Func<string?>? lastRecognitionText = null,
-        UpdateService? updater = null, Action? applyUpdate = null)
+        UpdateService? updater = null, Action? applyUpdate = null, NemotronSettingsParts? nemotron = null)
     {
-        _updater = updater; _applyUpdate = applyUpdate;
+        _updater = updater; _applyUpdate = applyUpdate; _nemo = nemotron;
         _settings = settings; _protector = protector; _models = models; _network = network; _chatGpt = chatGpt;
         _autostart = autostart; _tryHotkey = tryHotkey; _adoptedHotkey = adoptedHotkey; _backendText = backendText; _lastRecognitionText = lastRecognitionText;
 
@@ -142,7 +150,7 @@ internal sealed class SettingsWindow : Window
         Content = root;
 
         Load(settings.Current);
-        Loaded += async (_, _) => await RefreshModelStatusAsync();
+        Loaded += async (_, _) => { await RefreshModelStatusAsync(); await RefreshNemotronStatusAsync(); };
         Closed += (_, _) => _login?.Dispose();
         if (_updater is not null)
         {
@@ -276,6 +284,7 @@ internal sealed class SettingsWindow : Window
         items.Add(_progress);
         items.Add(new TextBlock { Text = "モデルはこのアプリの models フォルダへ保存され、SHA-256 を照合して使われます。", Foreground = System.Windows.Media.Brushes.DimGray, TextWrapping = TextWrapping.Wrap });
         items.Add(_backend);
+        if (_nemo is not null) items.Add(BuildNemotron());
         foreach (var i in items) _localPanel.Children.Add(i);
 
         _engLocal.Checked += (_, _) => UpdateEngineVisibility();
@@ -658,6 +667,7 @@ internal sealed class SettingsWindow : Window
         _appRouteItems.AddRange(s.Insertion.AppRoutes);
         RefreshAppRoutes();
         _modelRadios[s.Recognition.Model].IsChecked = true;
+        _useNemotron.IsChecked = s.Recognition.LocalEngine == LocalEngine.Nemotron;
         _cUrl.Text = s.Recognition.Cloud.BaseUrl;
         _cModel.Text = s.Recognition.Cloud.Model;
         _cLang.Text = s.Recognition.Cloud.Language;
@@ -697,6 +707,98 @@ internal sealed class SettingsWindow : Window
         // ローカルの実行方式（最後のローカル結果）と、直近のセッションの認識先は別に表示する（クラウドの使用でローカルの欄は変わらない）。
         _backend.Text = "ローカルの実際の実行方式: " + (_backendText() ?? "未実行");
         _lastRecognition.Text = "今回の認識: " + (_lastRecognitionText?.Invoke() ?? "未実行");
+    }
+
+    // ---- Nemotron（単体モードのストリーミング認識）----
+
+    private UIElement BuildNemotron()
+    {
+        var panel = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
+        panel.Children.Add(_useNemotron);
+        var note = new TextBlock
+        {
+            Text = "単体モード（ホットキーでの録音）だけが使います。エンジンモード（Hane 連携）とファイル入力は Whisper のままです。"
+                + "Nemotron が使えない回は、その回だけ Whisper で認識します（設定は書き換えません）。",
+            Foreground = System.Windows.Media.Brushes.DimGray, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(20, 2, 0, 4),
+        };
+        panel.Children.Add(note);
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(20, 0, 0, 0) };
+        row.Children.Add(new TextBlock { Text = $"{NemotronModel.FileName}（{NemotronModel.Size / (1024.0 * 1024):N0} MiB）", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
+        row.Children.Add(_nemoStatus);
+        row.Children.Add(_nemoButton);
+        panel.Children.Add(row);
+        var link = new TextBlock { Margin = new Thickness(20, 2, 0, 0), TextWrapping = TextWrapping.Wrap };
+        var card = new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run("モデルカードとライセンス（OpenMDW-1.1）を開く")) { NavigateUri = NemotronModel.ModelCardUrl };
+        card.RequestNavigate += (_, e) =>
+        {
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(e.Uri.AbsoluteUri) { UseShellExecute = true }); } catch { }
+            e.Handled = true;
+        };
+        link.Inlines.Add(card);
+        panel.Children.Add(link);
+        panel.Children.Add(new TextBlock
+        {
+            Text = "「取得」を押すと、NVIDIA の配布元（Hugging Face）からこの PC へ直接取得し、サイズと SHA-256 を照合します。アプリ本体には同梱されません。取得前にモデルカードとライセンスをご確認ください。",
+            Foreground = System.Windows.Media.Brushes.DimGray, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(20, 2, 0, 0),
+        });
+        _nemoButton.Click += async (_, _) => await OnNemotronButton();
+        return panel;
+    }
+
+    private async Task RefreshNemotronStatusAsync()
+    {
+        if (_nemo is null) return;
+        _nemoStatus.Text = "確認中…";
+        try
+        {
+            var st = await _nemo.Models.GetStatusAsync(NemotronModel.Id);
+            var worker = _nemo.Engine.Status;
+            _nemoStatus.Text = st.State switch
+            {
+                ModelState.Ready => worker.State == ContinuousState.Unusable && worker.Code != RecoveryCodes.NemotronModelDownloading
+                    ? $"取得済み（検証済み）／{worker.Reason}" : "取得済み（検証済み）",
+                ModelState.NotDownloaded => "未取得",
+                ModelState.Corrupt => "壊れています",
+                _ => "取得中",
+            };
+            _nemoStatus.ToolTip = st.Detail;
+            var downloading = _download is not null;
+            _nemoButton.Content = downloading && st.State == ModelState.Downloading ? "取消" : st.State == ModelState.Corrupt ? "再取得" : "取得";
+            _nemoButton.IsEnabled = st.State == ModelState.Downloading || (!downloading && st.State != ModelState.Ready);
+        }
+        catch (Exception ex) { _nemoStatus.Text = "確認できません"; _nemoStatus.ToolTip = ex.Message; }
+    }
+
+    private async Task OnNemotronButton()
+    {
+        if (_nemo is null) return;
+        if (_download is not null) { _download.Cancel(); return; }
+        _error.Text = "";
+        _download = new CancellationTokenSource();
+        _progress.Visibility = Visibility.Visible; _progress.Value = 0;
+        _nemoStatus.Text = "取得中 0%";
+        _nemoButton.Content = "取消"; _nemoButton.IsEnabled = true;
+        foreach (var b in _modelButtons.Values) b.IsEnabled = false;
+        var progress = new Progress<DownloadProgress>(p =>
+        {
+            var pct = p.BytesDone * 100.0 / Math.Max(1, p.BytesTotal);
+            _progress.Value = pct;
+            _nemoStatus.Text = $"取得中 {pct:N0}%（{p.BytesDone / (1024 * 1024):N0} / {p.BytesTotal / (1024 * 1024):N0} MiB）";
+        });
+        try
+        {
+            await Task.Run(() => _nemo.Models.DownloadAsync(NemotronModel.Id, progress, _download.Token));
+            _nemo.Engine.Invalidate(); // 取得完了。背景で検証・先行準備する
+        }
+        catch (OperationCanceledException) { _error.Text = "取得を中止しました。モデルは配置していません。"; }
+        catch (Exception ex) { _error.Text = $"モデルを取得できませんでした: {ex.Message}"; }
+        finally
+        {
+            _download.Dispose(); _download = null;
+            _progress.Visibility = Visibility.Collapsed;
+        }
+        await RefreshModelStatusAsync();
+        await RefreshNemotronStatusAsync();
     }
 
     // ---- モデル ----
@@ -739,6 +841,7 @@ internal sealed class SettingsWindow : Window
         _modelStatus[id].Text = "取得中 0%";
         _modelButtons[id].Content = "取消"; _modelButtons[id].IsEnabled = true;
         foreach (var other in ModelIds.All.Where(o => o != id)) _modelButtons[other].IsEnabled = false;
+        _nemoButton.IsEnabled = false;
         var progress = new Progress<DownloadProgress>(p =>
         {
             var pct = p.BytesDone * 100.0 / Math.Max(1, p.BytesTotal);
@@ -793,6 +896,7 @@ internal sealed class SettingsWindow : Window
             {
                 Model = _modelRadios.First(kv => kv.Value.IsChecked == true).Key,
                 Engine = _engCloud.IsChecked == true ? RecognitionEngine.Cloud : RecognitionEngine.Local,
+                LocalEngine = _useNemotron.IsChecked == true ? LocalEngine.Nemotron : LocalEngine.Whisper,
                 Cloud = ReadCloudForm(),
             },
             Cleanup = cur.Cleanup with

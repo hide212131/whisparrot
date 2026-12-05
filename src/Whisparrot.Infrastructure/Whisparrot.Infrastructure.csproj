@@ -18,5 +18,6 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Whisparrot.Tests" />
+    <InternalsVisibleTo Include="whisparrot" />
   </ItemGroup>
 </Project>
