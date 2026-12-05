@@ -241,13 +241,13 @@ internal sealed class TextInjector : ITextInjector
     /// </summary>
     internal InjectResult InjectStrictCore(string text, RecordedTarget? recorded, CancellationToken ct, Action<string>? trace)
     {
-        if (recorded is null) return Fail(NoTargetMessage);
+        if (recorded is null) return Fail(NoTargetMessage, RecoveryCodes.TargetMissing);
         var t = recorded.Target;
-        if (CheckStrict(t) is { } w0) return Fail(w0);
-        if (ct.IsCancellationRequested) return Fail(CancelledMessage);
-        if (!WaitModifiersReleased()) return Fail("修飾キーが押されたままです");
-        if (CheckStrict(t) is { } w1) return Fail(w1);
-        if (ct.IsCancellationRequested) return Fail(CancelledMessage);
+        if (CheckStrict(t) is { } w0) return Fail(w0, ReasonFor(w0));
+        if (ct.IsCancellationRequested) return Fail(CancelledMessage, RecoveryCodes.InternalError);
+        if (!WaitModifiersReleased()) return Fail("修飾キーが押されたままです", RecoveryCodes.ModifierTimeout);
+        if (CheckStrict(t) is { } w1) return Fail(w1, ReasonFor(w1));
+        if (ct.IsCancellationRequested) return Fail(CancelledMessage, RecoveryCodes.InternalError);
 
         var insertion = _insertion();
         var strategy = DecideStrategy(PasteStrategy.Auto, insertion, t.Process);
@@ -260,7 +260,7 @@ internal sealed class TextInjector : ITextInjector
             result = InjectClipboard(text, () => StrictPaste(strategy, t, insertion, ct, () => sendPossible = true, trace), trace: trace);
         // 送出の可能性があったあとの失敗は、入力できたか確認できない。
         return result.Outcome == InjectOutcome.Failed && sendPossible
-            ? result with { Message = result.Message ?? AppliedUnknownMessage, EffectUnknown = true }
+            ? result with { Message = result.Message ?? AppliedUnknownMessage, EffectUnknown = true, Reason = result.Reason ?? RecoveryCodes.DeliveryUnconfirmed }
             : result;
     }
 
@@ -297,12 +297,12 @@ internal sealed class TextInjector : ITextInjector
         var norm = NormalizeTypingText(text);
         foreach (var (start, length) in TypingChunks(norm))
         {
-            if (CheckStrict(t) is { } w) return new InjectResult(InjectOutcome.Failed, w, Routes.Typing, t.TargetClass);
-            if (ct.IsCancellationRequested) return new InjectResult(InjectOutcome.Failed, CancelledMessage, Routes.Typing, t.TargetClass);
+            if (CheckStrict(t) is { } w) return new InjectResult(InjectOutcome.Failed, w, Routes.Typing, t.TargetClass, Reason: ReasonFor(w));
+            if (ct.IsCancellationRequested) return new InjectResult(InjectOutcome.Failed, CancelledMessage, Routes.Typing, t.TargetClass, Reason: RecoveryCodes.InternalError);
             var inputs = BuildTypingInputs(norm.Substring(start, length));
             markSendPossible();
             if (SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>()) != inputs.Length)
-                return new InjectResult(InjectOutcome.Failed, "文字入力を送れませんでした", Routes.Typing, t.TargetClass);
+                return new InjectResult(InjectOutcome.Failed, "文字入力を送れませんでした", Routes.Typing, t.TargetClass, EffectUnknown: true, Reason: RecoveryCodes.KeySendFailed); // 一部だけ送出された可能性がある
         }
         trace?.Invoke("typing_sent=True");
         return new InjectResult(InjectOutcome.Success, Route: Routes.Typing, TargetClass: t.TargetClass);
@@ -315,12 +315,12 @@ internal sealed class TextInjector : ITextInjector
     internal InjectResult InjectCore(string text, RecordedTarget? recorded, PasteStrategy forced, Action<string>? trace, TimeSpan? grace, TimeSpan? messageGrace)
     {
         Func<PasteTarget?> resolve = recorded is null ? ResolveTarget : () => ResolveRecorded(recorded);
-        if (resolve() is not { } t0 || !IsExternalWindow(t0.Foreground)) return Fail(NoTargetMessage);
-        if (!WaitModifiersReleased()) return Fail("修飾キーが押されたままです");
+        if (resolve() is not { } t0 || !IsExternalWindow(t0.Foreground)) return Fail(NoTargetMessage, RecoveryCodes.TargetMissing);
+        if (!WaitModifiersReleased()) return Fail("修飾キーが押されたままです", RecoveryCodes.ModifierTimeout);
 
         var insertion = _insertion();
         // 修飾キー待ちの間に変わりうる前景（従来動作）は、待ちの後で解決し直して経路を決める。
-        if (resolve() is not { } t || !IsExternalWindow(t.Foreground)) return Fail(NoTargetMessage);
+        if (resolve() is not { } t || !IsExternalWindow(t.Foreground)) return Fail(NoTargetMessage, RecoveryCodes.TargetMissing);
         var strategy = DecideStrategy(forced, insertion, t.Process);
         trace?.Invoke($"target_mode={(recorded is null ? "foreground" : "recorded")} process={t.Process} strategy={StrategyName(strategy)}");
         if (strategy == PasteStrategy.Typing) return TypeText(text, t, trace);
@@ -463,7 +463,7 @@ internal sealed class TextInjector : ITextInjector
     internal static InjectResult InjectClipboard(string text, Func<PasteSend> paste, Action<IReadOnlyList<SkippedFormat>>? onSkipped = null,
         TimeSpan? grace = null, Action<string>? trace = null, TimeSpan? messageGrace = null)
     {
-        if (!OpenClipboardRetry()) return Fail("クリップボードを開けませんでした");
+        if (!OpenClipboardRetry()) return Fail("クリップボードを開けませんでした", RecoveryCodes.ClipboardBusy);
         List<(uint Format, byte[] Data)> snapshot;
         try
         {
@@ -475,7 +475,7 @@ internal sealed class TextInjector : ITextInjector
                 // 退避済みの内容へ戻して中止する。
                 Restore(snapshot);
                 CloseClipboard();
-                return Fail("クリップボードへ設定できませんでした");
+                return Fail("クリップボードへ設定できませんでした", RecoveryCodes.ClipboardWriteFailed);
             }
         }
         catch
@@ -495,7 +495,13 @@ internal sealed class TextInjector : ITextInjector
         if (wait > TimeSpan.Zero) Thread.Sleep(wait);
 
         // 復元: 自分が設定してから変わっていなければ戻す。別のコピーがあればそちらを優先する。
-        if (!OpenClipboardRetry()) return Fail("貼り付けましたが、クリップボードを復元できませんでした");
+        if (!OpenClipboardRetry())
+        {
+            // 付随結果。貼り付けが送出済みのときだけ復元失敗として返し、送出していない失敗は本来の理由を優先する（効果を上書きしない）。
+            if (pasted.Error != null) return new InjectResult(InjectOutcome.Failed, pasted.Error, Reason: ReasonFor(pasted.Error));
+            if (!sent) return PasteFailure(route, pasted.TargetClass);
+            return new InjectResult(InjectOutcome.Failed, "貼り付けましたが、クリップボードを復元できませんでした", route, pasted.TargetClass, Reason: RecoveryCodes.ClipboardRestoreFailed);
+        }
         try
         {
             var seqBeforeRestore = GetClipboardSequenceNumber();
@@ -512,10 +518,29 @@ internal sealed class TextInjector : ITextInjector
         {
             CloseClipboard();
         }
-        if (pasted.Error != null) return new InjectResult(InjectOutcome.Failed, pasted.Error);
+        if (pasted.Error != null) return new InjectResult(InjectOutcome.Failed, pasted.Error, Reason: ReasonFor(pasted.Error));
         if (sent) return new InjectResult(InjectOutcome.Success, Route: route, TargetClass: pasted.TargetClass);
-        return new InjectResult(InjectOutcome.Failed, route == Routes.PasteMessage ? "貼り付けメッセージを送れませんでした" : "キー入力を送れませんでした", route, pasted.TargetClass);
+        return PasteFailure(route, pasted.TargetClass);
     }
+
+    /// <summary>
+    /// 送出が成功と確認できなかった失敗。メッセージ経路のゼロ戻りは失敗とも時間切れとも限らず、キー送信の件数不足は一部送出もあり得るので、
+    /// どちらも反映を確認できない（効果不明）として返す。送出後の再送は呼び出し側が自動で行わない。
+    /// </summary>
+    private static InjectResult PasteFailure(string route, string? targetClass) =>
+        new(InjectOutcome.Failed, route == Routes.PasteMessage ? "貼り付けメッセージを送れませんでした" : "キー入力を送れませんでした", route, targetClass,
+            EffectUnknown: true, Reason: route == Routes.PasteMessage ? RecoveryCodes.PasteSendFailed : RecoveryCodes.KeySendFailed);
+
+    /// <summary>送出前に拒否した理由のメッセージから回収用の理由コードを引く。分類できないものは内部異常に集約する。</summary>
+    internal static string ReasonFor(string message) => message switch
+    {
+        TargetChangedMessage or FrontFailedMessage => RecoveryCodes.TargetChanged,
+        NoTargetMessage => RecoveryCodes.TargetMissing,
+        AppliedUnknownMessage => RecoveryCodes.DeliveryUnconfirmed,
+        "カスタムキーが設定されていません" => RecoveryCodes.RouteUnavailable,
+        "修飾キーが押されたままです" => RecoveryCodes.ModifierTimeout,
+        _ => RecoveryCodes.InternalError,
+    };
 
     /// <summary>
     /// 診断用: 複数形式（Unicode テキスト / HTML / HDROP）を載せたクリップボードに対し、
@@ -689,7 +714,7 @@ internal sealed class TextInjector : ITextInjector
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern uint RegisterClipboardFormatW(string name);
 
-    private static InjectResult Fail(string message) => new(InjectOutcome.Failed, message);
+    private static InjectResult Fail(string message, string? reason = null) => new(InjectOutcome.Failed, message, Reason: reason);
 
     private static bool IsExternalWindow(IntPtr hwnd)
     {
@@ -902,14 +927,16 @@ internal sealed class TextInjector : ITextInjector
     {
         var norm = NormalizeTypingText(text);
         trace?.Invoke($"typing_units={norm.Length} chunks={TypingChunks(norm).Count()}");
-        if (!BringToForeground(target, trace)) return new InjectResult(InjectOutcome.Failed, FrontFailedMessage, Routes.Typing, target.TargetClass);
+        if (!BringToForeground(target, trace)) return new InjectResult(InjectOutcome.Failed, FrontFailedMessage, Routes.Typing, target.TargetClass, Reason: RecoveryCodes.TargetChanged);
+        var sentAny = false;
         foreach (var (start, length) in TypingChunks(norm))
         {
             if (GetForegroundWindow() != target.Foreground)
-                return new InjectResult(InjectOutcome.Failed, "入力の途中で前面のウィンドウが変わったため、中断しました", Routes.Typing, target.TargetClass);
+                return new InjectResult(InjectOutcome.Failed, "入力の途中で前面のウィンドウが変わったため、中断しました", Routes.Typing, target.TargetClass, EffectUnknown: sentAny, Reason: RecoveryCodes.TargetChanged);
             var inputs = BuildTypingInputs(norm.Substring(start, length));
             if (SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>()) != inputs.Length)
-                return new InjectResult(InjectOutcome.Failed, "文字入力を送れませんでした", Routes.Typing, target.TargetClass);
+                return new InjectResult(InjectOutcome.Failed, "文字入力を送れませんでした", Routes.Typing, target.TargetClass, EffectUnknown: true, Reason: RecoveryCodes.KeySendFailed);
+            sentAny = true;
         }
         trace?.Invoke("typing_sent=True");
         return new InjectResult(InjectOutcome.Success, Route: Routes.Typing, TargetClass: target.TargetClass);

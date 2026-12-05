@@ -138,8 +138,11 @@ public sealed partial class SessionCoordinator : IDisposable
                 _pendingText = null;
                 _rawText = null;
                 ClearHaneSession();
+                _reinject = null;
+                Log("loop", "failed", reason: RecoveryCodes.InternalError); // 回収データ（採用済み本文）は解放しない
                 Notify(NoticeKind.Error, $"内部エラー: {ex.GetType().Name}");
                 SetState(SessionState.Idle);
+                PublishRecovery(prompt: Blocking());
             }
         }
     }
@@ -173,8 +176,14 @@ public sealed partial class SessionCoordinator : IDisposable
             case JobPolishedEvt j: OnJobPolished(j); break;
             case JobReplacedEvt j: OnJobReplaced(j); break;
             case JobExpiredEvt j: OnJobExpired(j); break;
-            case DiscardHeldEvt: ReleaseHeld(); break;
-            case HeldExpiredEvt h: if (h.Seq == _heldSeq) ReleaseHeld(); break;
+            case DiscardHeldEvt: DiscardHeldItem(); break;
+            case ConfirmAppliedEvt c: OnConfirmApplied(c); break;
+            case DismissRecoveryEvt d: OnDismissRecovery(d); break;
+            case ReinjectRequestEvt q: OnReinjectRequest(q); break;
+            case ReinjectConfirmEvt c: OnReinjectConfirm(c); break;
+            case ReinjectCancelEvt: if (_reinject is { Phase: ReinjectPhase.AwaitingTarget }) { _reinject = null; Log("reinject", "cancelled"); PublishRecovery(); } break;
+            case ReinjectExpiredEvt x: OnReinjectExpired(x); break;
+            case ReinjectDoneEvt d: OnReinjectDone(d); break;
         }
     }
 
@@ -190,6 +199,7 @@ public sealed partial class SessionCoordinator : IDisposable
 
     private void BeginRecording()
     {
+        if (RecoveryGateBlocks()) return;
         var setup = PrepareRecognition();
         if (setup is RecognitionSetup.Unconfigured u)
         {
@@ -197,6 +207,7 @@ public sealed partial class SessionCoordinator : IDisposable
             return;
         }
         _sessionId++;
+        BeginRecoveryScope();
         var target = CaptureTarget();
         if (TryBeginStreaming((RecognitionSetup.Ready)setup, target)) return;
         try
@@ -214,6 +225,7 @@ public sealed partial class SessionCoordinator : IDisposable
         _target = target;
         _polish = PreparePolish();
         SetState(SessionState.Recording);
+        Log("recording", "started");
         StartHaneContext(target); // マイク開始後に非同期で取得する。録音開始は待たせない
     }
 
@@ -338,6 +350,7 @@ public sealed partial class SessionCoordinator : IDisposable
             SetState(SessionState.Idle);
             return;
         }
+        RecAdopt(1, text); // 認識原文を採用した時点で回収へ登録する（整文・投入・取消・例外で解放しない）
         if (UseHane() && _hane!.InsertRawFirst)
         {
             StartHaneInsert(text, rawFirst: true);
@@ -399,6 +412,7 @@ public sealed partial class SessionCoordinator : IDisposable
         var r = p.Result;
         if (r.IsSuccess && !string.IsNullOrWhiteSpace(r.Text))
         {
+            RecAdopt(1, r.Text.Trim()); // 整文を採用したら同じ区間を更新する
             StartDeliver(r.Text.Trim());
             return;
         }
@@ -430,11 +444,12 @@ public sealed partial class SessionCoordinator : IDisposable
         {
             try
             {
-                Post(new InjectedEvt(id, await _injector.InjectAsync(text, target, CancellationToken.None)));
+                Post(new InjectedEvt(id, await GuardClipboard(() => _injector.InjectAsync(text, target, CancellationToken.None))));
             }
             catch (Exception ex)
             {
-                Post(new InjectedEvt(id, new InjectResult(InjectOutcome.Failed, ex.Message)));
+                // 例外でも送出の可能性は否定できない（効果不明として保持する）。
+                Post(new InjectedEvt(id, new InjectResult(InjectOutcome.Failed, ex.Message, EffectUnknown: true, Reason: RecoveryCodes.InternalError)));
             }
         });
     }
@@ -442,20 +457,41 @@ public sealed partial class SessionCoordinator : IDisposable
     private void OnInjected(InjectedEvt i)
     {
         if (i.Id != _sessionId || _state != SessionState.Inserting) return;
+        var (effect, reason) = RecoveryCodes.Classify(i.Result);
+        var item = RecFind(1);
+        if (item is not null)
+        {
+            // 貼り付け送出後の復元失敗は付随結果で、投入の効果（通常の送出）を上書きしない。
+            if (reason == RecoveryCodes.ClipboardRestoreFailed) RecSet(item, DeliveryEffect.Unconfirmed, null, i.Result.Route);
+            else RecSet(item, effect, reason, i.Result.Route);
+        }
+        PublishRecovery(); // 状態変更の前に公開する（UI は StateChanged で最新の回収データを読む）
         if (i.Result.Outcome == InjectOutcome.Success)
         {
+            // 送出の成功は反映の確認ではない。本文は回収に残し（通常送出）、ピルの短い表示から反映確認・コピーへ進める。
             _pendingText = null;
             SetState(SessionState.Idle);
             return;
         }
-        // 未投入の一件だけをメモリに保持し、トレイから再試行・破棄できる。
+        if (reason == RecoveryCodes.ClipboardRestoreFailed)
+        {
+            // 貼り付けは送出済み。復元の失敗は付随結果で、投入の効果を上書きしない（再試行による重複を招かない）。
+            Log("deliver", "accessory", reason: reason);
+            _pendingText = null;
+            Notify(NoticeKind.Warning, "入力操作は送りましたが、クリップボードを復元できませんでした");
+            SetState(SessionState.Idle);
+            return;
+        }
+        // 本文は回収データに保持され、ピル・トレイからコピー・再投入（対象確認付き）・反映確認・破棄できる。
         Notify(NoticeKind.Error, i.Result.Message ?? "入力できませんでした");
         SetState(SessionState.Failed);
     }
 
     private void OnRetry()
     {
+        // 従来の直接再試行（その時点の前景へ）。未投入が確かな本文だけを対象にし、送出済み・未確認は対象確認付きの再投入（RequestReinject）に限る。
         if (_state != SessionState.Failed || _pendingText is null) return;
+        if (RecFind(1) is { Effect: not DeliveryEffect.NotApplied }) return;
         StartInject(_pendingText, retry: true);
     }
 
@@ -481,11 +517,17 @@ public sealed partial class SessionCoordinator : IDisposable
                 _sessionCts?.Cancel();
                 DisposeSessionCts();
                 _rawText = null;
+                _recItems.RemoveAll(it => it.RecordingId == _curRecId); // 取消は利用者の明示破棄（従来どおり原文も入れない）
                 _sessionId++;
+                PublishRecovery();
                 SetState(SessionState.Idle);
                 break;
             case SessionState.Failed:
+                // 破棄は明示操作（ピルの取消・トレイの破棄）。
                 _pendingText = null;
+                _recItems.RemoveAll(it => it.RecordingId == _curRecId);
+                Log("dismiss", "user_discarded");
+                PublishRecovery();
                 SetState(SessionState.Idle);
                 break;
             case SessionState.Idle:

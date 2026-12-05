@@ -22,7 +22,8 @@ public sealed partial class SessionCoordinator
     private sealed record SegInjectedEvt(long Id, int Seq, InjectResult Result) : Evt;
     private sealed record StreamTickEvt(long Id) : Evt;
 
-    private enum SegState { Queued, Recognizing, AwaitPolish, Polishing, Ready, Injecting, Done, Dropped, Silent }
+    /// <summary>Held は終端で、本文は回収データが保持する（自動入力を止めた・出力待ち期限を過ぎた区間）。出力順は進める。</summary>
+    private enum SegState { Queued, Recognizing, AwaitPolish, Polishing, Ready, Injecting, Done, Dropped, Silent, Held }
 
     private sealed class Seg(int seq, long confirmedTs, PcmAudio? pcm)
     {
@@ -71,6 +72,9 @@ public sealed partial class SessionCoordinator
         public int Unconfirmed { get; set; }
         public int Empty { get; set; }
         public int Discarded { get; set; }
+        public int Held { get; set; }
+        /// <summary>自動入力を止めた（入力失敗・適用未確認）。以降の確定区間は入力せず回収へ渡し、受理済みの区間はフラッシュ期限内で結果を集める。</summary>
+        public bool Halted { get; set; }
         public int ConsecRaw { get; set; }
         public int ConsecDropped { get; set; }
         public bool NotifiedRaw { get; set; }
@@ -252,6 +256,8 @@ public sealed partial class SessionCoordinator
         Notify(NoticeKind.Info, injecting
             ? "取消しました。入力済みの内容は残ります（送信済みの入力は反映される場合があります）"
             : "取消しました。入力済みの内容は残ります");
+        Log("stream", "cancelled");
+        PublishRecovery(prompt: Blocking()); // 採用済み本文は破棄しない。破棄は明示操作
         SetState(SessionState.Idle);
     }
 
@@ -303,7 +309,7 @@ public sealed partial class SessionCoordinator
             return;
         }
         // 論理終端済みでも認識の呼び出しがまだ PCM を持っている区間（ローカルの期限後）は、実処理が終わるまで保持枠に数える。
-        var live = run.Segs.Values.Count(s => s != seg && s.State is not (SegState.Done or SegState.Dropped or SegState.Silent)) + HeldByRunningCalls(run);
+        var live = run.Segs.Values.Count(s => s != seg && s.State is not (SegState.Done or SegState.Dropped or SegState.Silent or SegState.Held)) + HeldByRunningCalls(run);
         if (live >= run.Limits.MaxBufferedSegments) MarkDropped(run, seg, VoiceCodes.Overloaded); // 滞留の上限。連番は割り当て、PCM は解放する
         ScheduleStream(run);
     }
@@ -370,7 +376,12 @@ public sealed partial class SessionCoordinator
                     }
                     break;
                 case SegState.Ready when run.Sink is null: // エンジンモードに出力枠待ちはない（順序は原文の送出側で保つ）
-                    if (sendOver || Reached(now, s.ConfirmedTs, run.Limits.OutputWait)) MarkDropped(run, s);
+                    if (sendOver || Reached(now, s.ConfirmedTs, run.Limits.OutputWait))
+                    {
+                        // 出力待ちの期限は送出だけを止める。確定済みの本文は捨てず回収へ渡す（件数は従来どおり欠落にも数える）。
+                        HoldSegment(run, s, RecoveryCodes.OutputDeadline);
+                        run.Dropped++;
+                    }
                     break;
             }
         }
@@ -455,9 +466,12 @@ public sealed partial class SessionCoordinator
         {
             switch (s.State)
             {
-                case SegState.Done or SegState.Dropped or SegState.Silent:
+                case SegState.Done or SegState.Dropped or SegState.Silent or SegState.Held:
                     run.Segs.Remove(s.Seq);
                     run.NextSeq++;
+                    continue;
+                case SegState.Ready when run.Halted:
+                    HoldSegment(run, s, RecoveryCodes.AutoStopped); // 自動入力は止めた。本文は回収へ
                     continue;
                 case SegState.Ready when !run.Injecting:
                     StartInject(run, s);
@@ -479,11 +493,11 @@ public sealed partial class SessionCoordinator
         {
             try
             {
-                Post(new SegInjectedEvt(id, seq, await _injector.InjectSegmentAsync(text, target, token).ConfigureAwait(false)));
+                Post(new SegInjectedEvt(id, seq, await GuardClipboard(() => _injector.InjectSegmentAsync(text, target, token)).ConfigureAwait(false)));
             }
             catch (Exception ex)
             {
-                Post(new SegInjectedEvt(id, seq, new InjectResult(InjectOutcome.Failed, ex.Message)));
+                Post(new SegInjectedEvt(id, seq, new InjectResult(InjectOutcome.Failed, ex.Message, EffectUnknown: true, Reason: RecoveryCodes.InternalError)));
             }
         });
     }
@@ -512,6 +526,7 @@ public sealed partial class SessionCoordinator
             {
                 BackendReported?.Invoke(e.Result!.Backend);
                 s.Raw = text;
+                if (run.Sink is null) RecAdopt(s.Seq, text); // 認識原文を採用した時点で回収へ登録する
                 if (run.Polish is null) { s.Final = text; s.State = SegState.Ready; }
                 else s.State = SegState.AwaitPolish;
             }
@@ -531,6 +546,7 @@ public sealed partial class SessionCoordinator
                 && (run.Sink is null || System.Text.Encoding.UTF8.GetByteCount(e.Result.Text.Trim()) <= MaxSegmentTextBytes))
             {
                 s.Final = e.Result.Text.Trim();
+                if (run.Sink is null) RecAdopt(s.Seq, s.Final); // 整文を採用したら同じ区間を更新する
                 s.State = SegState.Ready;
             }
             else UseRaw(run, s, e.Result.IsSuccess || e.Result.Failure != PolishFailure.Timeout ? VoiceCodes.PolishFailed : VoiceCodes.Timeout);
@@ -540,12 +556,19 @@ public sealed partial class SessionCoordinator
 
     private void OnSegInjected(SegInjectedEvt e)
     {
-        if (_stream is not { } run || run.Id != e.Id) return;
+        if (_stream is not { } run || run.Id != e.Id) { RecordLateInject(e); return; }
         run.Injecting = false;
         if (!run.Segs.TryGetValue(e.Seq, out var s) || s.State != SegState.Injecting) { ScheduleStream(run); return; }
 
-        if (e.Result.Outcome == InjectOutcome.Success)
+        var (effect, reason) = RecoveryCodes.Classify(e.Result);
+        var item = RecFind(s.Seq);
+        var restoreOnly = e.Result.Outcome == InjectOutcome.Failed && reason == RecoveryCodes.ClipboardRestoreFailed;
+        if (e.Result.Outcome == InjectOutcome.Success || restoreOnly)
         {
+            // 送出の成功は反映の確認ではない。本文は回収に残す。復元失敗は付随結果で、投入の効果を上書きしない。
+            if (item is not null) RecSet(item, DeliveryEffect.Unconfirmed, null, e.Result.Route); // 付随結果（復元失敗）は効果の理由にしない
+            if (restoreOnly) Log("deliver", "accessory", reason: reason, seq: s.Seq);
+            PublishRecovery();
             s.State = SegState.Done;
             run.Injected++;
             run.LastChar = s.Final![^1];
@@ -564,27 +587,50 @@ public sealed partial class SessionCoordinator
             return;
         }
 
-        // 入力先の不一致・送出の失敗・適用不明: 以降の自動投入を止め、未投入または未確認の直近一件だけを保持する。
+        // 入力先の不一致・送出の失敗・適用不明: 以降の自動投入を止める。確定済みの全区間は回収データに残り（この区間は効果つき）、
+        // 受理済みの区間はフラッシュ期限内で結果を集めて回収へ渡す。
         Notify(NoticeKind.Error, e.Result.EffectUnknown
             ? "入力できたか確認できないため、ストリーミング入力を止めました。入力先を確認してください"
             : (e.Result.Message ?? "入力できませんでした") + "。ストリーミング入力を止めました");
         if (e.Result.EffectUnknown) run.Unconfirmed++; else run.Dropped++;
-        Hold(HeldKind.StreamingNotInjected, s.Final!);
-        run.Segs.Remove(s.Seq);
-        AbortRun(run);
+        if (item is not null)
+        {
+            RecSet(item, effect, reason, e.Result.Route);
+            Hold(HeldKind.StreamingNotInjected, s.Final!, item);
+        }
+        s.State = SegState.Held;
+        run.Held++;
+        HaltStream(run);
     }
 
-    /// <summary>自動投入を止める。録音・認識・整文と未出力の区間を打ち切り、集計を知らせて待機へ戻る。</summary>
-    private void AbortRun(StreamRun run)
+    /// <summary>効果を確認しないまま取消・中断された後に届いた投入結果。送出していれば未確認、拒否なら未投入として記録に反映する。</summary>
+    private void RecordLateInject(SegInjectedEvt e)
     {
+        if (e.Id != _curRecId || RecFind(e.Seq) is not { Effect: DeliveryEffect.NotApplied, Reason: null } item) return;
+        var (effect, reason) = RecoveryCodes.Classify(e.Result);
+        RecSet(item, effect, reason, e.Result.Route);
+        PublishRecovery(prompt: Blocking());
+    }
+
+    /// <summary>自動入力を止める。マイクを止めて新規の取り込みを終え、受理済みの区間はフラッシュ期限内で結果を回収へ渡す。</summary>
+    private void HaltStream(StreamRun run)
+    {
+        run.Halted = true;
         SafeCancelRecorder();
         _stopping = false;
-        run.Discarded += run.Segs.Values.Count(s => s.State is not (SegState.Done or SegState.Dropped or SegState.Silent));
-        _stream = null;
-        CancelRun(run);
-        _sessionId++;
-        Notify(NoticeKind.Info, Summary(run));
-        SetState(SessionState.Idle);
+        if (_state == SessionState.Recording) SetState(SessionState.Flushing);
+        PublishRecovery();
+        ScheduleStream(run);
+    }
+
+    /// <summary>確定済みの区間を自動入力せず回収へ渡す（終端。出力順は進める）。</summary>
+    private void HoldSegment(StreamRun run, Seg s, string code)
+    {
+        s.State = SegState.Held;
+        s.Pcm = null;
+        run.Held++;
+        if (RecFind(s.Seq) is { } item) RecSet(item, DeliveryEffect.NotApplied, code);
+        PublishRecovery();
     }
 
     // ── 区間の確定結果 ──
@@ -611,6 +657,7 @@ public sealed partial class SessionCoordinator
         s.Pcm = null;
         s.Raw = null;
         run.Dropped++;
+        if (run.Sink is null) RecSetUnrecognized(); // 認識できなかった区間はピルに件数だけ示す（コピー本文に含めない）
         run.ConsecRaw = 0;
         if (++run.ConsecDropped >= 3 && !run.NotifiedDropped)
         {
@@ -634,6 +681,9 @@ public sealed partial class SessionCoordinator
         _stream = null;
         try { run.Cts.Cancel(); } catch (ObjectDisposedException) { }
         Notify(NoticeKind.Info, run.LastSeq == 0 ? "音声がありませんでした" : Summary(run));
+        if (run.Held > 0) Notify(NoticeKind.Warning, $"入力されていない区間が {run.Held} 件あります。ピルから回収できます");
+        Log("stream", "completed");
+        PublishRecovery(prompt: Blocking());
         SetState(SessionState.Idle);
     }
 

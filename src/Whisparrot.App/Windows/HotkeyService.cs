@@ -11,11 +11,20 @@ internal sealed class HotkeyService : IDisposable
 {
     private const int HotkeyIdA = 0x7701;
     private const int HotkeyIdB = 0x7702;
+    private const int HotkeyIdReinject = 0x7703;
+
+    /// <summary>再投入の確認キー（入力先にフォーカスを合わせて押す）。設定には保存しない固定値で、確認待ちの間だけ登録する。</summary>
+    public static readonly Hotkey ReinjectKey = new(HotkeyModifiers.Control | HotkeyModifiers.Alt, 0x0D /* VK_RETURN */, "Ctrl+Alt+Enter");
+
+    private bool _reinjectRegistered;
     private int _activeId = HotkeyIdA;
     private HwndSource? _source;
     private IntPtr _hwnd;
 
     public event Action? Pressed;
+
+    /// <summary>再投入の確認キーが押された。</summary>
+    public event Action? ReinjectConfirmPressed;
 
     /// <summary>採用したキー。全滅なら null。</summary>
     public Hotkey? Adopted { get; private set; }
@@ -64,8 +73,36 @@ internal sealed class HotkeyService : IDisposable
         return Adopted;
     }
 
+    /// <summary>再投入の確認キーを登録する（確認待ちの間だけ）。登録できなければ false（呼び出し側は再投入を始めない）。</summary>
+    public bool TryRegisterReinjectConfirm(out int win32Error)
+    {
+        win32Error = 0;
+        EnsureWindow();
+        if (_reinjectRegistered) return true;
+        if (!NativeMethods.RegisterHotKey(_hwnd, HotkeyIdReinject, (uint)ReinjectKey.Modifiers | NativeMethods.MOD_NOREPEAT, ReinjectKey.VirtualKey))
+        {
+            win32Error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+            return false;
+        }
+        _reinjectRegistered = true;
+        return true;
+    }
+
+    public void UnregisterReinjectConfirm()
+    {
+        if (!_reinjectRegistered) return;
+        NativeMethods.UnregisterHotKey(_hwnd, HotkeyIdReinject);
+        _reinjectRegistered = false;
+    }
+
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (msg == NativeMethods.WM_HOTKEY && wParam.ToInt32() == HotkeyIdReinject)
+        {
+            handled = true;
+            ReinjectConfirmPressed?.Invoke();
+            return IntPtr.Zero;
+        }
         if (msg == NativeMethods.WM_HOTKEY && wParam.ToInt32() is HotkeyIdA or HotkeyIdB)
         {
             handled = true;
@@ -76,6 +113,7 @@ internal sealed class HotkeyService : IDisposable
 
     public void Dispose()
     {
+        UnregisterReinjectConfirm();
         if (Adopted is not null) NativeMethods.UnregisterHotKey(_hwnd, _activeId);
         Adopted = null;
         _source?.Dispose();

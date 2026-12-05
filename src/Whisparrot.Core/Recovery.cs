@@ -1,0 +1,150 @@
+namespace Whisparrot.Core;
+
+/// <summary>
+/// 確定済み本文が入力先へ届いたかの判断（docs/design-reliability.md §1）。
+/// <see cref="Applied"/> は文書編集 API の確定応答か、利用者による反映確認だけ。Windows への送出は成功でも <see cref="Unconfirmed"/> に留まる。
+/// </summary>
+public enum DeliveryEffect
+{
+    /// <summary>送出前に拒否された・期限切れ・対象消失など。本文は入力先に入っていない。</summary>
+    NotApplied,
+
+    /// <summary>Windows へ操作を送出した、部分送出の可能性がある、または応答が失われた。</summary>
+    Unconfirmed,
+
+    /// <summary>確認済み。</summary>
+    Applied,
+}
+
+/// <summary>単体の理由コード（設計 §1）。ログの <c>reason</c> にそのまま使う。Hane 文書連携由来の追加コードは末尾。</summary>
+public static class RecoveryCodes
+{
+    public const string TargetMissing = "target_missing";
+    public const string TargetChanged = "target_changed";
+    public const string TargetNotEditable = "target_not_editable";
+    public const string RouteUnavailable = "route_unavailable";
+    public const string ModifierTimeout = "modifier_timeout";
+    public const string ClipboardBusy = "clipboard_busy";
+    public const string ClipboardWriteFailed = "clipboard_write_failed";
+    public const string PasteTimeout = "paste_timeout";
+    public const string PasteSendFailed = "paste_send_failed";
+    public const string KeySendFailed = "key_send_failed";
+    public const string OutputDeadline = "output_deadline";
+    public const string RetryDeadline = "retry_deadline";
+    public const string DeliveryUnconfirmed = "delivery_unconfirmed";
+    public const string ClipboardRestoreFailed = "clipboard_restore_failed";
+    public const string InternalError = "internal_error";
+
+    // 既存の Hane 文書連携・ストリーミング停止から回収へ渡すときの理由（設計 §1 は拒否理由と適用効果を両方保持する）。
+    public const string HaneRejected = "hane_rejected";
+    public const string HaneUnconfirmed = "hane_unconfirmed";
+    public const string PolishNotApplied = "polish_not_applied";
+    public const string AutoStopped = "auto_stopped";
+
+    public const string Unknown = "unknown_code";
+
+    private static readonly HashSet<string> Known =
+    [
+        TargetMissing, TargetChanged, TargetNotEditable, RouteUnavailable, ModifierTimeout, ClipboardBusy, ClipboardWriteFailed,
+        PasteTimeout, PasteSendFailed, KeySendFailed, OutputDeadline, RetryDeadline, DeliveryUnconfirmed, ClipboardRestoreFailed, InternalError,
+        HaneRejected, HaneUnconfirmed, PolishNotApplied, AutoStopped,
+    ];
+
+    /// <summary>未知の外部コード・自由文は <see cref="Unknown"/> に集約する（ログへ自由文を出さない）。</summary>
+    public static string Normalize(string? code) => code is not null && Known.Contains(code) ? code : Unknown;
+
+    public static bool IsKnown(string? code) => code is not null && Known.Contains(code);
+
+    /// <summary>利用者向けの短い理由。固定文言だけで組み立てる。</summary>
+    public static string Describe(string? code) => code switch
+    {
+        TargetMissing => "入力先が見つかりません",
+        TargetChanged => "入力先が変わりました",
+        TargetNotEditable => "入力先が編集できない状態です",
+        RouteUnavailable => "入力方式を使えません",
+        ModifierTimeout => "修飾キーが押されたままです",
+        ClipboardBusy => "クリップボードを使えませんでした",
+        ClipboardWriteFailed => "クリップボードへ設定できませんでした",
+        PasteTimeout => "貼り付けが時間切れです",
+        PasteSendFailed => "貼り付けを送れませんでした",
+        KeySendFailed => "キー入力を送れませんでした",
+        OutputDeadline => "入力待ちが時間切れです",
+        RetryDeadline => "再投入の確認が時間切れです",
+        DeliveryUnconfirmed => "入力できたか確認できません",
+        ClipboardRestoreFailed => "クリップボードを復元できませんでした",
+        HaneRejected => "Hane が入力を受け付けませんでした",
+        HaneUnconfirmed => "Hane への入力結果を確認できません",
+        PolishNotApplied => "整文結果は反映されていません（原文は文書にあります）",
+        AutoStopped => "自動入力を止めました",
+        null => "",
+        _ => "入力できませんでした",
+    };
+
+    /// <summary>投入結果を回収の効果・理由へ分類する。失敗の既定は未適用。送出の可能性（<see cref="InjectResult.EffectUnknown"/>）があれば未確認。</summary>
+    internal static (DeliveryEffect Effect, string? Reason) Classify(InjectResult r)
+    {
+        if (r.Outcome == InjectOutcome.Success) return (DeliveryEffect.Unconfirmed, null);
+        if (r.Reason == ClipboardRestoreFailed) return (DeliveryEffect.Unconfirmed, ClipboardRestoreFailed); // 貼り付けは送出済み。復元失敗は付随結果
+        if (r.EffectUnknown) return (DeliveryEffect.Unconfirmed, IsKnown(r.Reason) ? r.Reason : DeliveryUnconfirmed);
+        return (DeliveryEffect.NotApplied, IsKnown(r.Reason) ? r.Reason : InternalError);
+    }
+}
+
+/// <summary>回収の一区間。本文はメモリ限りで、ログ・診断に出さない。</summary>
+/// <param name="InDocument">原文はすでに文書にあり、この本文は整文の差し替えだけが反映されなかったもの（コピーだけを勧める）。</param>
+public sealed record RecoverySegment(int Seq, string Text, DeliveryEffect Effect, string? Reason, bool InDocument = false)
+{
+    /// <summary>通常の送出（Windows へ入力操作を送った）。問題は観測していないが、反映は確認していない。</summary>
+    public bool IsPlainSent => Effect == DeliveryEffect.Unconfirmed && Reason is null;
+
+    /// <summary>未解決として次の録音を止める区間。通常送出・確認済み・整文だけの未反映は止めない。</summary>
+    public bool IsBlocking => !InDocument && !IsPlainSent && Effect != DeliveryEffect.Applied;
+
+    public override string ToString() => $"RecoverySegment({Seq}, {Effect}, {Text.Length} chars)";
+}
+
+public enum ReinjectPhase { None, AwaitingTarget, Sending }
+
+/// <summary>
+/// 現在の回収データの不変スナップショット（UI 用）。<see cref="RecordingId"/> の録音の区間を連番順に持つ。
+/// 複数の録音に未解決があれば、止めている録音を優先して表示し、残りは <see cref="OtherGroups"/> に数える。
+/// </summary>
+public sealed record RecoveryView(
+    long RecordingId,
+    IReadOnlyList<RecoverySegment> Segments,
+    int UnrecognizedCount,
+    ReinjectPhase Reinject,
+    int Attempt,
+    bool CopyBlocked,
+    int OtherGroups)
+{
+    public bool Blocking => Segments.Any(s => s.IsBlocking);
+
+    /// <summary>通常送出だけの直後（「入力操作を送りました」の短い表示）。</summary>
+    public bool OnlyPlainSent => Segments.Count > 0 && Segments.All(s => s.IsPlainSent);
+
+    public bool HasUnresolved => Segments.Any(s => s.Effect != DeliveryEffect.Applied && !s.IsPlainSent);
+
+    public IReadOnlyList<RecoverySegment> Unsent => Segments.Where(s => s.Effect == DeliveryEffect.NotApplied).ToArray();
+
+    public IReadOnlyList<RecoverySegment> SentUnconfirmed => Segments.Where(s => s.Effect == DeliveryEffect.Unconfirmed).ToArray();
+
+    /// <summary>コピー・再投入の対象本文。未投入分を対象にし、<paramref name="includeSent"/> のときだけ送出済み・未確認分を足す。既存の区間連結規則で連番順に連結する。</summary>
+    public string CopyText(bool includeSent)
+    {
+        var sb = new System.Text.StringBuilder();
+        char? last = null;
+        foreach (var s in Segments.OrderBy(x => x.Seq))
+        {
+            if (s.Effect == DeliveryEffect.Applied) continue;
+            if (s.Effect == DeliveryEffect.Unconfirmed && !includeSent) continue;
+            if (s.Text.Length == 0) continue;
+            sb.Append(SegmentJoin.Separator(last, s.Text)).Append(s.Text);
+            last = s.Text[^1];
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>既定のコピー本文。未投入分があればそれだけ、なければ（確認できないものしかないので）送出済み分も含める。</summary>
+    public string DefaultCopyText => Unsent.Count > 0 ? CopyText(false) : CopyText(true);
+}
