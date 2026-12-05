@@ -181,4 +181,16 @@ public sealed record StreamingLimits
 
     /// <summary>エンジンモードで 1 回の録音に割り当てる区間の上限（設計 §2.2）。</summary>
     public int MaxSegments { get; init; } = 512;
+
+    /// <summary>連続認識（Nemotron）で認識待ちの PCM を持てる上限（設計 §1: 32 秒、float PCM 約 2 MiB）。録音位置と認識済み位置の差がこれを超えたら録音を止める。</summary>
+    public TimeSpan ContinuousBuffer { get; init; } = TimeSpan.FromSeconds(32);
+
+    /// <summary>連続認識の停止から終端までの上限。準備中・追いつき中に停止した場合（通常は <see cref="Flush"/>）。</summary>
+    public TimeSpan ContinuousColdDrain { get; init; } = TimeSpan.FromSeconds(32);
+
+    /// <summary>連続認識の遅れ（録音位置 − 認識済み位置）がこの長さに達したら一度だけ警告する。</summary>
+    public TimeSpan ContinuousLagWarn { get; init; } = TimeSpan.FromSeconds(16);
+
+    /// <summary>最初の非空の暫定結果から未確定のまま続いたら強制終端するまでの音声時間（設計 §2: 6 秒）。</summary>
+    public int ContinuousForceEndpointMs { get; init; } = 6000;
 }

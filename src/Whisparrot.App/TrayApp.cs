@@ -10,6 +10,7 @@ using Whisparrot.Infrastructure.Logging;
 using Whisparrot.Infrastructure.Hane;
 using Whisparrot.Infrastructure.Models;
 using Whisparrot.Infrastructure.Network;
+using Whisparrot.Infrastructure.Nemotron;
 using Whisparrot.Infrastructure.Polish;
 using Whisparrot.Infrastructure.Recognition;
 using Whisparrot.Infrastructure.Settings;
@@ -39,6 +40,13 @@ internal static class TrayApp
         models = new ModelManager(AppPaths.ModelsDirectory, ModelCatalog.Embedded(), network,
             isInUse: id => recognizer?.LoadedModelPath is { } p && string.Equals(p, models.PathOf(id), StringComparison.OrdinalIgnoreCase));
 
+        // Nemotron（単体モードのストリーミング認識）。モデルは Whisper とは別の ModelManager で NVIDIA 配布元から取得する。
+        // ワーカーはトレイの寿命で 1 個だけ保持し、Nemotron を選んでいるときだけ先行準備する（選んでいなければ何も起動しない）。
+        NemotronEngine nemotron = null!;
+        var nemotronModels = new ModelManager(AppPaths.ModelsDirectory, NemotronModel.Catalog(), network, isInUse: _ => nemotron?.IsLoaded == true);
+        nemotron = NemotronEngine.Create(NemotronEngine.DefaultWorkerPath, NemotronModel.DefaultPath, () => nemotronModels.DownloadingId is not null);
+        bool WantsNemotron(AppSettings s) => s.Recognition.Engine == RecognitionEngine.Local && s.Recognition.LocalEngine == LocalEngine.Nemotron;
+
         var native = new NativeRuntime(resources, AppPaths.RuntimeCacheRoot, AppInfo.Version, NativeRuntime.CurrentRid());
         var forceCpu = string.Equals(Environment.GetEnvironmentVariable("WHISPARROT_BACKEND"), "cpu", StringComparison.OrdinalIgnoreCase);
         recognizer = new WhisperRecognizer(new WhisperRecognizerOptions(
@@ -53,13 +61,14 @@ internal static class TrayApp
         var chatGpt = new ChatGptAuthService(network, new ChatGptTokenStore(AppPaths.ChatGptTokenPath, protector));
         var polisher = new SettingsTextPolisher(() => settings.Current, protector, network, chatGpt);
         // 認識の選択（local / cloud）は録音開始時に固定する。ローカルの準備確認・ワーカーは既存の WhisperRecognizer のまま。
-        var recognition = new SettingsRecognizer(() => settings.Current, protector, network, recognizer);
+        var recognition = new SettingsRecognizer(() => settings.Current, protector, network, recognizer, continuous: nemotron);
         // Hane 連携（設計 §4.6）。既定 OFF。ON のときだけ、録音開始時に前景の Hane へ文脈を取りにいく。
         var haneLink = new SettingsHaneLink(() => settings.Current, new HaneClient());
         var coordinator = new SessionCoordinator(recorder, recognition, injector, polisher, haneLink, () => settings.Current.Streaming);
         // 信頼性のローカル診断（本文・文脈を含まない理由コードだけ。1 MiB × 3 世代・最長 7 日）。書き込めなくても録音・回収は続く。
         var diagnostics = new JsonlDiagnosticLog(AppPaths.DiagnosticsDirectory, AppInfo.DisplayVersion);
         coordinator.Diagnostics = diagnostics;
+        nemotron.Diagnostics = diagnostics;
 
         var pill = new PillWindow();
         var recoveryWindow = new RecoveryWindow();
@@ -105,7 +114,7 @@ internal static class TrayApp
             if (settingsWindow is not null) { settingsWindow.Activate(); return; }
             settingsWindow = new SettingsWindow(settings, protector, models, network, chatGpt, autostart,
                 hk => (hotkey.TryReplace(hk, out var err), err), () => hotkey.Adopted, () => recognizer.LastBackend, notice, () => lastRecognition,
-                updater, ApplyUpdate);
+                updater, ApplyUpdate, new NemotronSettingsParts(nemotronModels, nemotron));
             settingsWindow.Closed += (_, _) => settingsWindow = null;
             settingsWindow.Show();
             settingsWindow.Activate();
@@ -123,7 +132,8 @@ internal static class TrayApp
             // 音声の送信先を、設定を開かなくても確認できるようにする（設計 §9.1）。
             var c = settings.Current.Recognition.Cloud;
             var host = CompatibleEndpointUrl.Validate(c.BaseUrl, out var u) is null && u is not null ? CompatibleEndpointUrl.DestinationHost(u) : "接続先未設定";
-            engineItem.Text = cloud ? $"認識: クラウド（音声の送信先 {host}）" : "認識: ローカル（音声は送信しません）";
+            engineItem.Text = cloud ? $"認識: クラウド（音声の送信先 {host}）"
+                : settings.Current.Recognition.LocalEngine == LocalEngine.Nemotron ? "認識: ローカル・Nemotron（音声は送信しません）" : "認識: ローカル（音声は送信しません）";
         }
 
         var menu = new System.Windows.Forms.ContextMenuStrip();
@@ -257,6 +267,8 @@ internal static class TrayApp
             lastSnapshot = s;
             pill.ShowState(s.State, s.Engine, coordinator.Recovery);
         });
+        // 認識の状況（準備中・遅れ・Whisper フォールバック・暫定文）。状態の更新の後に反映する（Dispatcher の順序は投入順）。
+        coordinator.LiveChanged += live => app.Dispatcher.BeginInvoke(() => pill.ShowLive(live));
         // 失敗の通知は短く（3 秒以内）。クラウド認識の失敗は、通知をクリックして設定を開き原因を確認できる。
         coordinator.Noticed += n => app.Dispatcher.BeginInvoke(() =>
         {
@@ -277,6 +289,9 @@ internal static class TrayApp
             if (old.Recognition.Model != next.Recognition.Model
                 || (old.Recognition.Engine != next.Recognition.Engine && next.Recognition.Engine == RecognitionEngine.Cloud))
                 recognizer.ReleaseIdleWorker();
+            // Nemotron: 選んだら先行準備を始め、外したらワーカー（モデル）を回収する（録音中なら終了後）。
+            if (WantsNemotron(next) && !WantsNemotron(old)) nemotron.PrepareInBackground();
+            else if (!WantsNemotron(next) && WantsNemotron(old)) nemotron.ReleaseWhenIdle();
             if (old.Updates.IncludePrerelease != next.Updates.IncludePrerelease) _ = updater.CheckAsync(); // チャンネルを切り替えたら候補を取り直す
             UpdateTrayText();
         });
@@ -314,6 +329,9 @@ internal static class TrayApp
             try { autostart.Apply(settings.Current.Autostart); } // exe を移動した後の修復を含む
             catch (Exception ex) { Console.WriteLine("autostart_sync_failed=" + ex.GetType().Name); }
 
+            // Nemotron を選んでいれば、起動時にモデルの検証とワーカーの起動・ウォームアップを背景で済ませる（録音開始の処理に載せない）。
+            if (WantsNemotron(settings.Current)) nemotron.PrepareInBackground();
+
             // 初回起動の導線: ローカル選択中にモデルが使えなければ設定を開く（検証は背景で行い、キャッシュも温める）。
             // クラウド選択時はローカルモデルを要求しない（案内も検証もしない）。
             if (settings.Current.Recognition.Engine == RecognitionEngine.Cloud)
@@ -336,6 +354,7 @@ internal static class TrayApp
             coordinator.Dispose();
             diagnostics.Dispose();
             recognizer.Dispose();
+            nemotron.Dispose();
             recorder.Dispose();
             tray.Visible = false;
         };

@@ -34,7 +34,7 @@ public sealed partial class SessionCoordinator
         var sink = e.Sink;
         if (_state != SessionState.Idle) { sink.SessionEnded(EndStatus.Failed, 0, VoiceCodes.EngineFailed); return; }
 
-        var setup = PrepareRecognition();
+        var setup = PrepareRecognition(forEngine: true);
         if (setup is not RecognitionSetup.Ready recognize)
         {
             sink.SessionEnded(EndStatus.Failed, 0, VoiceCodes.RecognitionFailed);

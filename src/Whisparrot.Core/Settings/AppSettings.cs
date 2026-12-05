@@ -22,6 +22,9 @@ public static class ModelIds
 /// <summary>第1段の認識先（クラウド文字起こし設計 §4）。既定はローカル。排他選択で、並列・自動復帰はしない。</summary>
 public enum RecognitionEngine { Local, Cloud }
 
+/// <summary>ローカル認識の実装（Nemotron 設計 §2）。<c>recognition.local_engine</c>。省略時は Whisper。Nemotron は単体モードの連続認識だけに使う。</summary>
+public enum LocalEngine { Whisper, Nemotron }
+
 /// <summary>OpenAI 互換の音声文字起こし API への接続設定。整文の互換接続とは独立に保存し、共有しない。秘密は暗号文（Base64）だけを持つ。</summary>
 public sealed record CloudRecognitionSettings(string BaseUrl, string? ApiKeyDpapi, string Model, string Language = CloudRecognitionSettings.DefaultLanguage)
 {
@@ -34,8 +37,8 @@ public sealed record CloudRecognitionSettings(string BaseUrl, string? ApiKeyDpap
     public bool IsEmpty => BaseUrl.Length == 0 && ApiKeyDpapi is null && Model.Length == 0 && Language == DefaultLanguage;
 }
 
-/// <summary><c>Model</c> / <c>Language</c> はローカル認識用（名称・位置を維持）。<c>Engine</c> がクラウドのときだけ <c>Cloud</c> を使う。</summary>
-public sealed record RecognitionSettings(string Model, string Language, RecognitionEngine Engine, CloudRecognitionSettings Cloud)
+/// <summary><c>Model</c> / <c>Language</c> はローカル認識用（名称・位置を維持）。<c>Engine</c> がクラウドのときだけ <c>Cloud</c> を使う。<c>LocalEngine</c> はローカルのときの実装（既定 Whisper）。</summary>
+public sealed record RecognitionSettings(string Model, string Language, RecognitionEngine Engine, CloudRecognitionSettings Cloud, LocalEngine LocalEngine = LocalEngine.Whisper)
 {
     public RecognitionSettings(string model, string language) : this(model, language, RecognitionEngine.Local, CloudRecognitionSettings.Empty) { }
 }

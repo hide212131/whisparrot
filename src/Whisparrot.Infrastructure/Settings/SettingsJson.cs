@@ -79,13 +79,17 @@ public static class SettingsJson
             {
                 ["local"] = RecognitionEngine.Local, ["cloud"] = RecognitionEngine.Cloud,
             });
+            var localEngine = rec.Enum("local_engine", d.Recognition.LocalEngine, new Dictionary<string, LocalEngine>
+            {
+                ["whisper"] = LocalEngine.Whisper, ["nemotron"] = LocalEngine.Nemotron,
+            });
             var rc = rec.Object("cloud");
             var cloud = new CloudRecognitionSettings(
                 rc.String("base_url", ""), rc.NullableString("api_key_dpapi", null), rc.String("model", ""),
                 rc.String("language", CloudRecognitionSettings.DefaultLanguage));
             rc.Finish();
             rec.Finish();
-            var recognition = new RecognitionSettings(recModel, recLanguage, engine, cloud);
+            var recognition = new RecognitionSettings(recModel, recLanguage, engine, cloud, localEngine);
 
             var cl = r.Object("cleanup");
             var provider = cl.Enum("provider", d.Cleanup.Provider, new Dictionary<string, CleanupProvider>
@@ -208,6 +212,7 @@ public static class SettingsJson
             w.WriteString("language", s.Recognition.Language);
             // 追加キーは既定のとき書かない: 利用者が選ばない限り、この版が書く config.json に新しいキーを増やさない（旧版が未知キーとして拒否しないため）。
             if (s.Recognition.Engine == RecognitionEngine.Cloud) w.WriteString("engine", "cloud");
+            if (s.Recognition.LocalEngine == LocalEngine.Nemotron) w.WriteString("local_engine", "nemotron");
             if (!s.Recognition.Cloud.IsEmpty)
             {
                 var cloud = s.Recognition.Cloud;

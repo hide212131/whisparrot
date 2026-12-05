@@ -52,6 +52,9 @@ public sealed partial class SessionCoordinator
         public StreamingLimits Limits { get; } = limits;
         public IStreamingRecorder Recorder { get; init; } = null!;
 
+        /// <summary>単体の連続認識（Nemotron）のときだけ非 null。区間は固定長の分割ではなく、認識器の発話確定から作る。</summary>
+        public ContRun? Cont { get; init; }
+
         /// <summary>エンジンモード（<see cref="SessionCoordinator.BeginCapture"/>）のときだけ非 null。区間結果は投入ではなくここへ出す。</summary>
         public ISegmentSink? Sink { get; init; }
         public PolishContext? Context { get; init; }
@@ -208,6 +211,7 @@ public sealed partial class SessionCoordinator
         var run = _stream!;
         if (_stopping) return;
         _stopping = true;
+        ArmContinuousDrain(run);
         SetState(SessionState.Flushing);
         _ = Task.Run(async () =>
         {
@@ -240,6 +244,7 @@ public sealed partial class SessionCoordinator
         // マイク切断: デバイスは解放済みで、チャンネルは完了する。回収できた区間と確定済みの区間はフラッシュする。
         _stopping = false;
         Notify(NoticeKind.Error, error.Message);
+        if (_stream is { } cur) ArmContinuousDrain(cur);
         if (_state == SessionState.Recording) SetState(SessionState.Flushing);
     }
 
@@ -251,6 +256,7 @@ public sealed partial class SessionCoordinator
         var injecting = run.Injecting;
         _stream = null;
         CancelRun(run);
+        ClearLive();
         _sessionId++;
         run.Sink?.SessionEnded(EndStatus.Cancelled, run.SentSeq, null);
         Notify(NoticeKind.Info, injecting
@@ -279,6 +285,7 @@ public sealed partial class SessionCoordinator
         if (_stream is not { } run) return;
         _stream = null;
         CancelRun(run);
+        ClearLive();
         if (report) run.Sink?.SessionEnded(EndStatus.Failed, run.SentSeq, VoiceCodes.EngineFailed);
     }
 
@@ -318,8 +325,11 @@ public sealed partial class SessionCoordinator
     {
         if (_stream is not { } run || run.Id != e.Id) return;
         run.IntakeEnded = true;
-        run.FlushDeadlineTs = Now() + Ticks(run.Limits.Flush);
-        run.SendDeadlineTs = run.FlushDeadlineTs + Ticks(run.Limits.SendWindow);
+        if (run.Cont is null || run.FlushDeadlineTs == 0) // 連続認識の期限は停止指示から数える（ArmContinuousDrain）
+        {
+            run.FlushDeadlineTs = Now() + Ticks(run.Limits.Flush);
+            run.SendDeadlineTs = run.FlushDeadlineTs + Ticks(run.Limits.SendWindow);
+        }
         _stopping = false;
         if (_state == SessionState.Recording) SetState(SessionState.Flushing);
         ScheduleStream(run);
@@ -339,6 +349,7 @@ public sealed partial class SessionCoordinator
     private void ScheduleStream(StreamRun run)
     {
         if (run.Sink is not null) { ScheduleEngine(run); return; }
+        CheckContinuousDeadline(run);
         CheckDeadlines(run);
         AdvanceOutput(run);
         StartPolishes(run);
@@ -618,6 +629,7 @@ public sealed partial class SessionCoordinator
         run.Halted = true;
         SafeCancelRecorder();
         _stopping = false;
+        ArmContinuousDrain(run);
         if (_state == SessionState.Recording) SetState(SessionState.Flushing);
         PublishRecovery();
         ScheduleStream(run);
@@ -680,7 +692,9 @@ public sealed partial class SessionCoordinator
         if (!run.IntakeEnded || run.Injecting || run.NextSeq <= run.LastSeq) return;
         _stream = null;
         try { run.Cts.Cancel(); } catch (ObjectDisposedException) { }
-        Notify(NoticeKind.Info, run.LastSeq == 0 ? "音声がありませんでした" : Summary(run));
+        ClearLive();
+        if (run.LastSeq != 0) Notify(NoticeKind.Info, Summary(run));
+        else if (run.Cont is not { Failed: true }) Notify(NoticeKind.Info, "音声がありませんでした"); // 認識の失敗は通知済み
         if (run.Held > 0) Notify(NoticeKind.Warning, $"入力されていない区間が {run.Held} 件あります。ピルから回収できます");
         Log("stream", "completed");
         PublishRecovery(prompt: Blocking());

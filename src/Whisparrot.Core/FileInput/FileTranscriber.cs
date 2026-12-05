@@ -40,7 +40,7 @@ public static class FileTranscriber
         PcmAudio pcm, IRecognitionSource recognition, ITextPolisher? polisher, bool noPolish, CancellationToken ct)
     {
         RecognitionSetup setup;
-        try { setup = recognition.Prepare(); }
+        try { setup = recognition.PrepareBatch(); }
         catch { setup = new RecognitionSetup.Unconfigured("認識の設定を読み込めません"); }
         if (setup is not RecognitionSetup.Ready ready)
             return Fail(TranscribeStatus.RecognitionFailed, ((RecognitionSetup.Unconfigured)setup).Reason, null, null);

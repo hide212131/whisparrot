@@ -47,6 +47,9 @@ public sealed class ModelManager
 
     public ModelCatalog Catalog => _catalog;
 
+    /// <summary>取得中のモデル ID。取得していなければ null。</summary>
+    public string? DownloadingId { get { lock (_lock) return _downloadingId; } }
+
     public string PathOf(string id) => Path.Combine(_dir, _catalog.Get(id).Filename);
 
     private string PartPathOf(string id) => PathOf(id) + ".part";

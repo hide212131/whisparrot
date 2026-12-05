@@ -24,6 +24,9 @@ public sealed class ModelCatalog
 
     public ModelEntry Get(string id) => _byId.TryGetValue(id, out var e) ? e : throw new KeyNotFoundException($"catalog にないモデル: {id}");
 
+    /// <summary>コードで固定した項目から作る（Whisper の埋め込み catalog とは別に持つ Nemotron の GGUF 用）。検証は <see cref="Parse"/> と同じ水準で行わない（定数を信頼する）。</summary>
+    public static ModelCatalog Of(params ModelEntry[] entries) => new(entries.ToDictionary(e => e.Id));
+
     public static ModelCatalog Embedded()
     {
         var asm = typeof(ModelCatalog).Assembly;
