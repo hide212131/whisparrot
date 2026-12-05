@@ -6,6 +6,7 @@ using Whisparrot.Core.Settings;
 using Whisparrot.Infrastructure;
 using Whisparrot.Infrastructure.Audio;
 using Whisparrot.Infrastructure.ChatGpt;
+using Whisparrot.Infrastructure.Logging;
 using Whisparrot.Infrastructure.Hane;
 using Whisparrot.Infrastructure.Models;
 using Whisparrot.Infrastructure.Network;
@@ -56,8 +57,12 @@ internal static class TrayApp
         // Hane 連携（設計 §4.6）。既定 OFF。ON のときだけ、録音開始時に前景の Hane へ文脈を取りにいく。
         var haneLink = new SettingsHaneLink(() => settings.Current, new HaneClient());
         var coordinator = new SessionCoordinator(recorder, recognition, injector, polisher, haneLink, () => settings.Current.Streaming);
+        // 信頼性のローカル診断（本文・文脈を含まない理由コードだけ。1 MiB × 3 世代・最長 7 日）。書き込めなくても録音・回収は続く。
+        var diagnostics = new JsonlDiagnosticLog(AppPaths.DiagnosticsDirectory, AppInfo.DisplayVersion);
+        coordinator.Diagnostics = diagnostics;
 
         var pill = new PillWindow();
+        var recoveryWindow = new RecoveryWindow();
         var hotkey = new HotkeyService();
         using var tray = new System.Windows.Forms.NotifyIcon
         {
@@ -77,6 +82,13 @@ internal static class TrayApp
             if (snap.State != SessionState.Idle || snap.HasPendingText)
             {
                 tray.ShowBalloonTip(3000, "whisparrot", "入力の処理中です。終わってから更新してください。", System.Windows.Forms.ToolTipIcon.Info);
+                return;
+            }
+            if (coordinator.HasUnresolvedRecovery)
+            {
+                // 更新で再起動すると回収できない。コピーまたは明示的な破棄を先に促す。
+                tray.ShowBalloonTip(4000, "whisparrot", "未解決の入力結果があります。コピーするか破棄してから更新してください。", System.Windows.Forms.ToolTipIcon.Warning);
+                recoveryWindow.Open();
                 return;
             }
             UpdateLauncher.Preload();
@@ -127,23 +139,67 @@ internal static class TrayApp
         updateItem.Visible = false;
         var toggleItem = menu.Items.Add("開始 / 停止", null, (_, _) => coordinator.Toggle());
         var cancelItem = menu.Items.Add("取消", null, (_, _) => coordinator.Cancel());
-        var retryItem = menu.Items.Add("入力を再試行", null, (_, _) => coordinator.RetryInsert());
-        retryItem.Visible = false;
-        // 確定できなかった一件（Hane への挿入の結果不明・差し替えの不成立）。コピーか破棄だけを提供し、自動では入力しない（設計 §4.5）。
-        var copyHeldItem = menu.Items.Add("保持した文をコピー", null, (_, _) =>
+        // 入力結果の回収（既存の保持した一件・未投入の一件と共通）。ピルと同じ操作をトレイにも置く。メニュー項目はキーボードで選べる。
+        void Balloon(string text, System.Windows.Forms.ToolTipIcon icon = System.Windows.Forms.ToolTipIcon.Info) =>
+            tray.ShowBalloonTip(3000, "whisparrot", text, icon);
+        void CopyRecovery(bool includeSent)
         {
-            if (coordinator.Held is not { } held) return;
-            try { System.Windows.Clipboard.SetText(held.Text); coordinator.DiscardHeld(); }
-            catch (Exception ex) { tray.ShowBalloonTip(3000, "whisparrot", $"コピーできませんでした（{ex.GetType().Name}）", System.Windows.Forms.ToolTipIcon.Warning); }
+            if (coordinator.Recovery is not { } v) return;
+            var ok = coordinator.TryCopyRecovery(v.RecordingId, includeSent, text => { System.Windows.Clipboard.SetText(text); return true; }, out var refusal);
+            // 成功しても本文は破棄まで保持する。失敗は状態を変えず、もう一度試せる。
+            Balloon(ok ? "コピーしました。破棄するまで本文は保持されます" : refusal ?? "コピーできませんでした", ok ? System.Windows.Forms.ToolTipIcon.Info : System.Windows.Forms.ToolTipIcon.Warning);
+        }
+        void RequestReinject(bool includeSent)
+        {
+            if (coordinator.Recovery is not { } v) return;
+            if (!hotkey.TryRegisterReinjectConfirm(out var err))
+            {
+                // 確認キーを登録できなければ、入力先を確実に記録できないので始めない（コピーは使える）。
+                Balloon($"再投入の確認キー {HotkeyService.ReinjectKey.Display} を登録できませんでした（{err}）。コピーしてください", System.Windows.Forms.ToolTipIcon.Warning);
+                return;
+            }
+            coordinator.RequestReinject(v.RecordingId, includeSent);
+        }
+        void DiscardRecovery()
+        {
+            if (coordinator.Recovery is not { } v) return;
+            var answer = System.Windows.MessageBox.Show("この入力結果の本文を破棄します。破棄すると回収できません。よろしいですか？", "whisparrot",
+                MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+            if (answer == MessageBoxResult.Yes) coordinator.DismissRecovery(v.RecordingId);
+        }
+        var openRecoveryItem = menu.Items.Add("入力結果を開く(&O)", null, (_, _) => recoveryWindow.Open());
+        var copyRecoveryItem = menu.Items.Add("入力結果をコピー(&C)", null, (_, _) => CopyRecovery(false));
+        var reinjectItem = menu.Items.Add("入力先を指定して再投入(&R)", null, (_, _) => RequestReinject(false));
+        var confirmAppliedItem = menu.Items.Add("反映を確認(&A)", null, (_, _) => { if (coordinator.Recovery is { } v) coordinator.ConfirmApplied(v.RecordingId); });
+        var discardRecoveryItem = menu.Items.Add("入力結果を破棄(&D)", null, (_, _) => DiscardRecovery());
+        var recoveryItems = new[] { openRecoveryItem, copyRecoveryItem, reinjectItem, confirmAppliedItem, discardRecoveryItem };
+        foreach (var item in recoveryItems) item.Visible = false;
+        recoveryWindow.CopyRequested += (_, includeSent) => CopyRecovery(includeSent);
+        recoveryWindow.ReinjectRequested += (_, includeSent) => RequestReinject(includeSent);
+        recoveryWindow.ConfirmAppliedRequested += id => coordinator.ConfirmApplied(id);
+        recoveryWindow.DiscardRequested += id => coordinator.DismissRecovery(id);
+        pill.ResultsClicked += () => recoveryWindow.Open();
+        pill.ReinjectCancelClicked += coordinator.CancelReinject;
+        // 再投入の確認キーが押された: この時点の前景・フォーカスを入力先にして一度だけ送る（試行番号は登録時の回収データから）。
+        hotkey.ReinjectConfirmPressed += () => app.Dispatcher.BeginInvoke(() =>
+        {
+            if (coordinator.Recovery is { Reinject: ReinjectPhase.AwaitingTarget } v) coordinator.ConfirmReinject(v.Attempt);
         });
-        var discardHeldItem = menu.Items.Add("保持した文を破棄", null, (_, _) => coordinator.DiscardHeld());
-        copyHeldItem.Visible = discardHeldItem.Visible = false;
-        coordinator.HeldChanged += held => app.Dispatcher.BeginInvoke(() =>
+        SessionSnapshot lastSnapshot = coordinator.Snapshot;
+        void RenderRecovery(RecoveryView? view)
         {
-            copyHeldItem.Visible = discardHeldItem.Visible = held is not null;
-            if (held is not null)
-                copyHeldItem.Text = held.Kind == HeldKind.PolishedNotApplied ? "整文結果をコピー"
-                    : held.Kind == HeldKind.StreamingNotInjected ? "入力できなかった区間をコピー" : "入力を確認できなかった文をコピー";
+            foreach (var item in recoveryItems) item.Visible = view is not null && (view.HasUnresolved || view.OnlyPlainSent);
+            if (view is null || view.Reinject != ReinjectPhase.AwaitingTarget) hotkey.UnregisterReinjectConfirm(); // 確認キーは確認待ちの間だけ登録する
+            if (view?.Reinject == ReinjectPhase.AwaitingTarget) recoveryWindow.Hide(); // 入力先へフォーカスを戻せるよう閉じる（本文は残る）
+            else recoveryWindow.Update(view);
+            pill.ShowState(lastSnapshot.State, lastSnapshot.Engine, view);
+        }
+        coordinator.RecoveryChanged += view => app.Dispatcher.BeginInvoke(() => RenderRecovery(view));
+        // 未解決の結果があって録音を始められなかった: ピルを開き、確認・コピー後に閉じる・明示破棄を求める。
+        coordinator.RecoveryPrompted += view => app.Dispatcher.BeginInvoke(() =>
+        {
+            RenderRecovery(view);
+            recoveryWindow.Open();
         });
         // 新しい版の通知はトレイのバルーン（クリックで設定を開く）。確認の失敗は通知しない。ダウンロードの失敗・準備完了は通知する。
         updater.Changed += newlyAvailable => app.Dispatcher.BeginInvoke(() =>
@@ -178,7 +234,18 @@ internal static class TrayApp
         });
         resetItem.Visible = settings.LoadResult.Status is SettingsLoadStatus.Corrupt or SettingsLoadStatus.Invalid;
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
-        menu.Items.Add("終了", null, (_, _) => app.Dispatcher.BeginInvoke(() => app.Shutdown()));
+        menu.Items.Add("終了", null, (_, _) => app.Dispatcher.BeginInvoke(() =>
+        {
+            if (coordinator.HasUnresolvedRecovery)
+            {
+                // 終了すると未解決の本文は回収できない（履歴・ファイル退避は持たない）。回収または明示破棄を促す。
+                recoveryWindow.Open();
+                var answer = System.Windows.MessageBox.Show("未解決の入力結果があります。終了すると回収できません。破棄して終了しますか？", "whisparrot",
+                    MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+                if (answer != MessageBoxResult.Yes) return;
+            }
+            app.Shutdown();
+        }));
         tray.ContextMenuStrip = menu;
         tray.MouseClick += (_, e) => { if (e.Button == System.Windows.Forms.MouseButtons.Left) app.Dispatcher.BeginInvoke(() => OpenSettings()); };
 
@@ -187,8 +254,8 @@ internal static class TrayApp
         recorder.LevelChanged += level => app.Dispatcher.BeginInvoke(() => pill.PushLevel(level));
         coordinator.StateChanged += s => app.Dispatcher.BeginInvoke(() =>
         {
-            pill.ShowState(s.State, s.Engine);
-            retryItem.Visible = s.State == SessionState.Failed;
+            lastSnapshot = s;
+            pill.ShowState(s.State, s.Engine, coordinator.Recovery);
         });
         // 失敗の通知は短く（3 秒以内）。クラウド認識の失敗は、通知をクリックして設定を開き原因を確認できる。
         coordinator.Noticed += n => app.Dispatcher.BeginInvoke(() =>
@@ -267,6 +334,7 @@ internal static class TrayApp
         {
             hotkey.Dispose();
             coordinator.Dispose();
+            diagnostics.Dispose();
             recognizer.Dispose();
             recorder.Dispose();
             tray.Visible = false;

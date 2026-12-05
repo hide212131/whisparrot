@@ -32,22 +32,20 @@ public sealed partial class SessionCoordinator
     /// <summary>整文ジョブの同時上限（設計 §4.5 の初期値）。満杯なら原文を優先して新規の整文を省く。</summary>
     internal const int MaxReplaceJobs = 2;
 
-    /// <summary>保持した一件を自動で解放するまでの時間（設計は「期限切れで解放」とのみ定める。この値は本実装の選択）。</summary>
-    internal static readonly TimeSpan HeldTtl = TimeSpan.FromMinutes(10);
-
     private sealed record HaneContextEvt(long Id, HaneResult<HaneContext> Result) : Evt;
     private sealed record HaneInsertedEvt(long Id, HaneResult<HaneInserted> Result) : Evt;
     private sealed record JobPolishedEvt(long JobId, PolishResult Result) : Evt;
     private sealed record JobReplacedEvt(long JobId, HaneResult<HaneReplaced> Result) : Evt;
     private sealed record JobExpiredEvt(long JobId) : Evt;
     private sealed record DiscardHeldEvt : Evt;
-    private sealed record HeldExpiredEvt(long Seq) : Evt;
 
     private enum JobPhase { Polishing, Waiting, Replacing }
 
     /// <summary>挿入済みの原文に対する整文と差し替え。録音スロットとは独立で、セッション ID ではなくジョブ ID で管理する。</summary>
     private sealed class ReplaceJob(long id, HaneWindow window, IHaneClient client, HaneInserted inserted, string raw, PolishInput input, Func<bool>? allowContext)
     {
+        /// <summary>この整文の元になった録音（回収データの所属）。後から届く結果が別の録音を解決しないようにする。</summary>
+        public long RecordingId { get; init; }
         public PolishInput Input { get; } = input;
         public Func<bool>? AllowContext { get; } = allowContext;
         public long Id { get; } = id;
@@ -71,7 +69,6 @@ public sealed partial class SessionCoordinator
     private readonly List<Task> _inflight = []; // 送出済みで確定待ちの差し替え
     private long _jobSeq;
     private HeldText? _held;
-    private long _heldSeq;
 
     /// <summary>保持している一件（コピー・破棄できる）。</summary>
     public HeldText? Held => Volatile.Read(ref _held);
@@ -83,7 +80,7 @@ public sealed partial class SessionCoordinator
 
     private int _jobCount;
 
-    /// <summary>保持している一件を破棄する（コピーした後も呼ぶ）。</summary>
+    /// <summary>保持している一件（回収データの代表）を破棄する。回収の共通表示は <see cref="Recovery"/>。</summary>
     public void DiscardHeld() => Post(new DiscardHeldEvt());
 
     // ── 録音開始時の文脈取得（設計 §4.1）──
@@ -197,8 +194,12 @@ public sealed partial class SessionCoordinator
         var rawFirst = _state == SessionState.InsertingRaw;
         var text = _pendingText!;
         var r = e.Result;
+        var item = RecFind(1);
         if (r.Ok)
         {
+            // 文書編集 API の確定応答だけが「反映済み」（回収データは解決済みとして手放される）。
+            if (item is not null) RecSet(item, DeliveryEffect.Applied, null);
+            PublishRecovery();
             _pendingText = null;
             // 原文の挿入が確定した時点で録音スロットを解放し、整文は別ジョブへ移す。
             if (rawFirst) StartReplaceJob(_haneWindow!, _hane!.Client, r.Value!, text);
@@ -209,13 +210,20 @@ public sealed partial class SessionCoordinator
         {
             // 適用されたかもしれない。自動投入・再試行へは渡さず、コピーか破棄だけを提示する。
             _pendingText = null;
-            Hold(HeldKind.InsertUnconfirmed, text);
+            if (item is not null)
+            {
+                RecSet(item, DeliveryEffect.Unconfirmed, RecoveryCodes.HaneUnconfirmed);
+                Hold(HeldKind.InsertUnconfirmed, text, item);
+            }
+            PublishRecovery(); // 応答喪失を「未適用」に読み替えない
             Notify(NoticeKind.Warning, "入力結果を確認できません。Hane の本文を確認してください");
             SetState(SessionState.Idle);
             return;
         }
         // 未適用が確かな拒否。文脈を取った後は対象・選択を再確認できないので、自動では従来入力へ切り替えない。
         // 未投入の一件を保持し、利用者の明示再試行（その時点の前景へ従来入力）か破棄に委ねる。
+        if (item is not null) RecSet(item, DeliveryEffect.NotApplied, RecoveryCodes.HaneRejected);
+        PublishRecovery();
         Notify(NoticeKind.Error, DescribeInsertRejection(r));
         SetState(SessionState.Failed);
     }
@@ -245,7 +253,7 @@ public sealed partial class SessionCoordinator
                     Notify(NoticeKind.Info, "整文の処理が混み合っているため、原文のままにしました");
                     return;
                 }
-                var job = new ReplaceJob(++_jobSeq, window, client, inserted, raw, BuildPolishInput(raw), _hane?.ContextAllowed);
+                var job = new ReplaceJob(++_jobSeq, window, client, inserted, raw, BuildPolishInput(raw), _hane?.ContextAllowed) { RecordingId = _curRecId };
                 _jobs.Add(job);
                 SyncJobCount();
                 RunJobPolish(job, ready);
@@ -386,7 +394,11 @@ public sealed partial class SessionCoordinator
     private void FinishNotApplied(ReplaceJob job, bool effectUnknown)
     {
         RemoveJob(job);
-        Hold(HeldKind.PolishedNotApplied, job.Polished!);
+        // 原文はすでに文書にある。整文結果だけを回収に載せ、コピーできるようにする。
+        var item = new RecItem(job.RecordingId, 2, job.Polished!) { Effect = DeliveryEffect.NotApplied, Reason = RecoveryCodes.PolishNotApplied, InDocument = true };
+        _recItems.Add(item);
+        Hold(HeldKind.PolishedNotApplied, job.Polished!, item);
+        PublishRecovery();
         Notify(effectUnknown ? NoticeKind.Warning : NoticeKind.Info,
             effectUnknown ? "整文の反映を確認できません" : "整文結果は反映されませんでした");
     }
@@ -418,20 +430,32 @@ public sealed partial class SessionCoordinator
 
     // ── 保持した一件 ──
 
-    private void Hold(HeldKind kind, string text)
+    /// <summary>
+    /// 保持した一件（従来の単一スロット）。本文の実体は回収データ（<see cref="RecItem"/>）で、これは最新の代表を指す。
+    /// コピー前の自動失効はしない（解放は回収データの解決・破棄に従う）。
+    /// </summary>
+    private void Hold(HeldKind kind, string text, RecItem item)
     {
         var held = new HeldText(kind, text);
+        _heldItem = item;
         Volatile.Write(ref _held, held);
-        var seq = ++_heldSeq;
         HeldChanged?.Invoke(held);
-        _ = Task.Delay(HeldTtl).ContinueWith(_ => Post(new HeldExpiredEvt(seq)), TaskScheduler.Default);
     }
 
     private void ReleaseHeld()
     {
+        _heldItem = null;
         if (Volatile.Read(ref _held) is null) return;
         Volatile.Write(ref _held, null);
         HeldChanged?.Invoke(null);
+    }
+
+    /// <summary>保持した一件の破棄。回収データから代表の区間を手放す。</summary>
+    private void DiscardHeldItem()
+    {
+        if (_heldItem is { } it) _recItems.Remove(it);
+        ReleaseHeld();
+        PublishRecovery();
     }
 
     private void ShutdownHane()
