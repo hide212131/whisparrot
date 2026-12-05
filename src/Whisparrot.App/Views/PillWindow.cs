@@ -22,10 +22,18 @@ internal sealed class PillWindow : Window
     private readonly StackPanel _levels = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button _stop = MakeButton("■", "停止");
     private readonly Button _cancel = MakeButton("×", "取消");
+    private readonly Button _results = MakeButton("入力結果", "入力結果を開く");
+    private readonly System.Windows.Threading.DispatcherTimer _autoHide = new() { Interval = TimeSpan.FromSeconds(6) };
     private readonly float[] _history = new float[5];
+    private CancelMode _cancelMode = CancelMode.Cancel;
+
+    /// <summary>×の意味。回収表示中の×は本文を破棄せず（ピルを隠すだけ・再投入の確認待ちを取り消すだけ）、破棄は「入力結果」から明示する。</summary>
+    private enum CancelMode { Cancel, HidePill, CancelReinject }
 
     public event Action? StopClicked;
     public event Action? CancelClicked;
+    public event Action? ResultsClicked;
+    public event Action? ReinjectCancelClicked;
 
     public PillWindow()
     {
@@ -46,6 +54,7 @@ internal sealed class PillWindow : Window
             _levels.Children.Add(_bars[i]);
         }
         _label.Foreground = Brushes.White;
+        _label.TextTrimming = TextTrimming.CharacterEllipsis;
         _label.VerticalAlignment = VerticalAlignment.Center;
         _label.HorizontalAlignment = HorizontalAlignment.Center;
 
@@ -60,8 +69,13 @@ internal sealed class PillWindow : Window
         center.Children.Add(_levels);
         center.Children.Add(_label);
         Grid.SetColumn(center, 1);
+        _results.Width = double.NaN;
+        _results.MinWidth = 28;
+        _results.Padding = new Thickness(8, 0, 8, 0);
+        _results.Visibility = Visibility.Collapsed;
         var buttons = new StackPanel { Orientation = Orientation.Horizontal };
         buttons.Children.Add(_stop);
+        buttons.Children.Add(_results);
         buttons.Children.Add(_cancel);
         Grid.SetColumn(buttons, 2);
         grid.Children.Add(mic);
@@ -70,7 +84,17 @@ internal sealed class PillWindow : Window
 
         Content = new Border { CornerRadius = new CornerRadius(26), Background = new SolidColorBrush(Color.FromRgb(0x2B, 0x2B, 0x2B)), Child = grid };
         _stop.Click += (_, _) => StopClicked?.Invoke();
-        _cancel.Click += (_, _) => CancelClicked?.Invoke();
+        _cancel.Click += (_, _) =>
+        {
+            switch (_cancelMode)
+            {
+                case CancelMode.HidePill: Hide(); break;
+                case CancelMode.CancelReinject: ReinjectCancelClicked?.Invoke(); break;
+                default: CancelClicked?.Invoke(); break;
+            }
+        };
+        _results.Click += (_, _) => ResultsClicked?.Invoke();
+        _autoHide.Tick += (_, _) => { _autoHide.Stop(); if (_cancelMode == CancelMode.HidePill) Hide(); };
 
         SourceInitialized += (_, _) =>
         {
@@ -111,8 +135,13 @@ internal sealed class PillWindow : Window
     }
 
     /// <summary>UI スレッドから呼ぶ。Idle で隠し、それ以外は表示する（フォーカスは奪わない）。</summary>
-    public void ShowState(SessionState state, RecognitionEngine? engine = null)
+    public void ShowState(SessionState state, RecognitionEngine? engine = null, RecoveryView? recovery = null)
     {
+        _autoHide.Stop();
+        _cancelMode = CancelMode.Cancel;
+        _results.Visibility = Visibility.Collapsed;
+        _label.ToolTip = null;
+        _cancel.ToolTip = "取消";
         switch (state)
         {
             case SessionState.Recording:
@@ -144,13 +173,55 @@ internal sealed class PillWindow : Window
                 Present();
                 break;
             case SessionState.Failed:
-                SetLabel("入力できませんでした", cancelEnabled: true);
+                // 入力できなかった・確認できなかった本文は回収に残っている。短い理由と「入力結果」から操作する。
+                var why = recovery?.Segments.FirstOrDefault(x => x.IsBlocking)?.Reason;
+                SetLabel(why is null ? "入力できませんでした" : $"入力できませんでした（{RecoveryCodes.Describe(why)}）", cancelEnabled: true);
+                if (recovery is not null) ShowResultsButton(CancelMode.HidePill);
                 Present();
                 break;
             default:
-                Hide();
+                ShowIdle(recovery);
                 break;
         }
+    }
+
+    private void ShowIdle(RecoveryView? r)
+    {
+        if (r is null) { Hide(); return; }
+        if (r.Reinject == ReinjectPhase.AwaitingTarget)
+        {
+            SetLabel($"入力先で {Whisparrot.App.Windows.HotkeyService.ReinjectKey.Display} を押す", cancelEnabled: true);
+            _cancelMode = CancelMode.CancelReinject;
+            Present();
+        }
+        else if (r.Reinject == ReinjectPhase.Sending)
+        {
+            SetLabel("再投入中", cancelEnabled: false);
+            Present();
+        }
+        else if (r.Blocking)
+        {
+            var n = r.Segments.Count(x => x.IsBlocking);
+            SetLabel($"未解決の入力結果 {n} 件", cancelEnabled: true);
+            ShowResultsButton(CancelMode.HidePill);
+            Present();
+        }
+        else if (r.OnlyPlainSent)
+        {
+            // 通常送出後の短い表示。反映の確認・コピーへ進める。放置すれば隠れるが、本文は次の録音の開始まで残る。
+            SetLabel("入力操作を送りました", cancelEnabled: true);
+            ShowResultsButton(CancelMode.HidePill);
+            Present();
+            _autoHide.Start();
+        }
+        else Hide(); // 整文だけが未反映など、止める必要のないものはトレイから回収する
+    }
+
+    private void ShowResultsButton(CancelMode cancelMode)
+    {
+        _results.Visibility = Visibility.Visible;
+        _cancelMode = cancelMode;
+        _cancel.ToolTip = cancelMode == CancelMode.HidePill ? "ピルを隠す（本文は残ります）" : "取消";
     }
 
     private void SetLabel(string text, bool cancelEnabled)
@@ -158,6 +229,7 @@ internal sealed class PillWindow : Window
         _levels.Visibility = Visibility.Collapsed;
         _label.Visibility = Visibility.Visible;
         _label.Text = text;
+        _label.ToolTip = text;
         AutomationProperties.SetName(_label, text);
         _stop.Visibility = Visibility.Collapsed;
         _cancel.IsEnabled = cancelEnabled;

@@ -69,8 +69,9 @@ public interface IWarmableRecognizer : IRecognizer
 public enum InjectOutcome { Success, Failed }
 
 /// <summary>Route は実際に使った貼り付け経路（paste-message / send-input）、TargetClass は投入直前に解決した宛先のウィンドウクラス。持たない実装・失敗では null。</summary>
-/// <param name="EffectUnknown">失敗だが、送出の可能性がありテキストが入ったか確認できない（ストリーミングの厳密な投入だけが立てる）。</param>
-public sealed record InjectResult(InjectOutcome Outcome, string? Message = null, string? Route = null, string? TargetClass = null, bool EffectUnknown = false);
+/// <param name="EffectUnknown">失敗だが、送出の可能性がありテキストが入ったか確認できない（部分送出・応答喪失を含む）。</param>
+/// <param name="Reason">回収用の理由コード（<see cref="RecoveryCodes"/>）。分類できない失敗は null で、回収側が internal_error に集約する。</param>
+public sealed record InjectResult(InjectOutcome Outcome, string? Message = null, string? Route = null, string? TargetClass = null, bool EffectUnknown = false, string? Reason = null);
 
 /// <summary>録音開始時に記録した投入先（ウィンドウとフォーカス中コントロール）。中身は実装だけが解釈する。</summary>
 public interface IInjectTarget { }

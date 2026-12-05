@@ -20,6 +20,10 @@ public static class AppPaths
     /// <summary>M1 の暫定既定。モデル選択の設定化は T07 / T09。</summary>
     public static string DefaultModelPath => Path.Combine(ModelsDirectory, "ggml-small.bin");
 
+    /// <summary>ローカル診断ログ（設計: 信頼性 §4）。ユーザー別のローカルデータ領域。本文・文脈は含まない。</summary>
+    public static string DiagnosticsDirectory { get; } =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "whisparrot", "diag");
+
     /// <summary>再生成可能な実行キャッシュ（native DLL の展開先）。設計 §2.2。</summary>
     public static string RuntimeCacheRoot { get; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "whisparrot", "runtime");
