@@ -3,8 +3,9 @@ using System.Threading.Channels;
 namespace Whisparrot.Core;
 
 /// <summary>
-/// 単体モードの連続認識（docs/design-nemotron-engine.md §1・§2、Nemotron フェーズ 2）。録音を続けたまま PCM を認識器（<see cref="IContinuousRecognizer"/>）へ流し、
+/// 連続認識（docs/design-nemotron-engine.md §1・§2、Nemotron フェーズ 2・3）。録音を続けたまま PCM を認識器（<see cref="IContinuousRecognizer"/>）へ流し、
 /// 発話の確定結果（final）1 件を 1 区間として、ストリーミングの区間経路（整文 → 順序付き投入 → 回収）へ直接登録する。
+/// エンジンモード（voice/1、<see cref="BeginCapture"/>）も同じ取り込み・送り手を使い、区間の出力先だけが <see cref="ISegmentSink"/>（確定原文を連番つきで先に、整文を後で）になる。
 /// 暫定文はピルの表示だけに使い、区間台帳にも外部にも出さない。確定した本文は登録の時点で回収へ載せる（信頼性フェーズ 1 の規則）。
 /// <para>
 /// 遅れの扱い（設計 §1）: 録音チャンネルを常時読む取り込みと、認識器へ送る送り手を分ける。録音位置と認識済み位置の差が認識待ちの PCM で、
@@ -53,6 +54,7 @@ public sealed partial class SessionCoordinator
         public bool LimitNotified;
         public bool OverloadNotified;
         public int Finals;
+        public string LastRaw = "";          // 直前に確定した原文の末尾（整文の読み取り専用の文脈）
     }
 
     private LiveRecognition _live = LiveRecognition.None;
@@ -123,11 +125,23 @@ public sealed partial class SessionCoordinator
             Notify(NoticeKind.Warning, $"整文の設定が未完了のため、そのまま入力します（{u.Reason}）");
 
         var cts = new CancellationTokenSource();
-        var cold = continuous.Status.State != ContinuousState.Ready;
-        var cont = new ContRun(continuous, CancellationTokenSource.CreateLinkedTokenSource(cts.Token), cold);
-        var run = new StreamRun(_sessionId, cts, recognize, polish as PolishSetup.Ready, target, limits) { Recorder = streaming, Cont = cont };
+        var run = new StreamRun(_sessionId, cts, recognize, polish as PolishSetup.Ready, target, limits) { Recorder = streaming, Cont = NewContRun(continuous, cts, out var cold) };
         _stream = run;
         SetState(SessionState.Recording);
+        LaunchContinuous(run, reader, cold);
+        return true;
+    }
+
+    private static ContRun NewContRun(IContinuousRecognizer continuous, CancellationTokenSource cts, out bool cold)
+    {
+        cold = continuous.Status.State != ContinuousState.Ready;
+        return new ContRun(continuous, CancellationTokenSource.CreateLinkedTokenSource(cts.Token), cold);
+    }
+
+    /// <summary>取り込み・送り手・期限の監視を始める。単体とエンジンモードで共通（区間の出力先だけが違う）。</summary>
+    private void LaunchContinuous(StreamRun run, ChannelReader<PcmFrame> reader, bool cold)
+    {
+        var cont = run.Cont!;
         Log("recognizer", cold ? "nemotron_cold" : "nemotron_ready");
         PerfTrace.Emit("session.continuous_begin", fields: new() { ["cold"] = cold ? 1 : 0 });
         if (cold) { cont.Note = cont.LiveNote = RecognitionNote.Preparing; SetLive(new LiveRecognition(RecognitionNote.Preparing, null)); }
@@ -135,7 +149,6 @@ public sealed partial class SessionCoordinator
         _ = Task.Run(() => ContinuousIntakeAsync(run, reader));
         _ = Task.Run(() => ContinuousSendAsync(run));
         _ = Task.Run(() => TickAsync(run));
-        return true;
     }
 
     /// <summary>連続認識が使えず（または使わず）この回だけ別の認識で始めたことを、通知・診断ログ・ピルへ示す。</summary>
@@ -273,6 +286,7 @@ public sealed partial class SessionCoordinator
                     if (fill == chunk.Length) await SendChunkAsync().ConfigureAwait(false);
                 }
             }
+            token.ThrowIfCancellationRequested(); // 取消で取り込みが閉じただけなら、残りを finish せず abort へ進む
             await SendChunkAsync().ConfigureAwait(false); // 末尾の端数
             await session.FinishAsync(TimeSpan.FromSeconds(40), token).ConfigureAwait(false);
             await consumer.ConfigureAwait(false);
@@ -364,33 +378,57 @@ public sealed partial class SessionCoordinator
         }
     }
 
-    /// <summary>発話の確定。区間台帳へ直接登録し、整文・投入・回収は既存の区間経路が担う。</summary>
+    /// <summary>発話の確定。区間台帳へ直接登録し、整文・投入（エンジンモードは原文・整文の送出）・回収は既存の区間経路が担う。</summary>
     private void OnContFinal(ContFinalEvt e)
     {
         if (_stream is not { Cont: { } c } run || run.Id != e.Id) return;
         c.Partial = null;
         PublishLive(run);
         var text = e.Text.Trim();
-        if (text.Length == 0) { run.Empty++; return; } // 空白だけの確定は区間にしない
-        if (System.Text.Encoding.UTF8.GetByteCount(text) > MaxSegmentTextBytes) { run.Dropped++; return; } // プロトコル上限の防御（実際には到達しない）
+        var engine = run.Sink is not null;
+        // 空白だけの確定: 単体は区間にしない。エンジンモードは連番を割り当てて silent で送る（設計 §2）。
+        if (text.Length == 0 && !engine) { run.Empty++; return; }
+        var tooLarge = System.Text.Encoding.UTF8.GetByteCount(text) > MaxSegmentTextBytes; // プロトコル上限の防御（実際には到達しない）
+        if (tooLarge && !engine) { run.Dropped++; return; }
 
         // 区間数の上限（512）。末尾のために最後の 1 枠を残す: 上限に達したら停止へ進み、残りの 1 枠で停止時の末尾を受ける。
         var seq = run.LastSeq + 1;
         if (seq > run.Limits.MaxSegments)
         {
-            if (!c.LimitNotified) { c.LimitNotified = true; Notify(NoticeKind.Warning, "区間の上限を超えたため、これ以降の認識結果は入力しません"); }
-            run.Dropped++;
+            if (!c.LimitNotified) { c.LimitNotified = true; Notify(NoticeKind.Warning, "区間の上限を超えたため、これ以降の認識結果は入力しません"); Log("recognizer", "segment_limit", reason: RecoveryCodes.SegmentLimit, seq: run.Limits.MaxSegments); }
+            run.Dropped++; // エンジンモードも連番を割り当てない（512 を越えた分は明示的な上限停止）
             return;
         }
-        BackendReported?.Invoke("nemotron");
-        var seg = new Seg(seq, Now(), null) { Raw = text };
+        var seg = new Seg(seq, Now(), null);
         run.LastSeq = seq;
         run.Segs[seq] = seg;
+        if (text.Length == 0)
+        {
+            seg.State = SegState.Silent;
+            run.Empty++;
+            LogSeg(run, "segment", "silent_empty", seg);
+            if (seq >= run.Limits.MaxSegments - 1) StopForSegmentLimit(run);
+            ScheduleStream(run);
+            return;
+        }
+        if (tooLarge)
+        {
+            MarkDropped(run, seg, VoiceCodes.RecognitionFailed, RecoveryCodes.RawTooLarge);
+            if (seq >= run.Limits.MaxSegments - 1) StopForSegmentLimit(run);
+            ScheduleStream(run);
+            return;
+        }
+
+        BackendReported?.Invoke("nemotron");
+        seg.Raw = text;
+        seg.Previous = c.LastRaw;
+        c.LastRaw = Hane.PolishContextBuilder.TailScalars(text, PolishContext.PreviousMaxScalars);
         c.Finals++;
-        RecAdopt(seq, text); // 確定した本文は、整文・投入より前に回収へ登録する
+        if (!engine) RecAdopt(seq, text); // 確定した本文は、整文・投入より前に回収へ登録する
         PerfTrace.Emit("continuous.final", fields: new() { ["seq"] = seq, ["forced"] = e.Forced ? 1 : 0 });
 
-        // 未終端の区間が上限（8）に達していたら、先頭の整文待ちを期限前でも原文へ確定して枠を空ける。空けられなければ回収へ渡す。
+        // 未終端の区間が上限（8）に達していたら、先頭の整文待ちを期限前でも原文へ確定して枠を空ける。空けられなければ、
+        // 単体は回収へ渡し、エンジンモードはこの区間を過負荷として終端する（連番は割り当て済み）。
         var live = run.Segs.Values.Count(s => s != seg && s.State is not (SegState.Done or SegState.Dropped or SegState.Silent or SegState.Held));
         if (live >= run.Limits.MaxBufferedSegments)
         {
@@ -398,7 +436,14 @@ public sealed partial class SessionCoordinator
             if (victim is not null)
             {
                 CancelSeg(victim);
-                UseRaw(run, victim, VoiceCodes.Overloaded);
+                UseRaw(run, victim, VoiceCodes.Overloaded, queueDepth: live);
+            }
+            else if (engine)
+            {
+                MarkDropped(run, seg, VoiceCodes.Overloaded, queueDepth: live);
+                if (seq >= run.Limits.MaxSegments - 1) StopForSegmentLimit(run);
+                ScheduleStream(run);
+                return;
             }
             else if (!c.OverloadNotified)
             {
@@ -438,6 +483,12 @@ public sealed partial class SessionCoordinator
         PublishLive(run);
         Notify(NoticeKind.Error, e.Message);
         Log("recognizer", "failed", reason: e.Code);
+        if (run.Sink is not null)
+        {
+            // エンジンモード: 発話途中の PCM を別の認識器へ再送せず、セッション内の再開もしない。送出済みの原文は再送せず、失敗で終える。
+            EndEngineFailed(run, VoiceCodes.RecognitionFailed);
+            return;
+        }
         SafeCancelRecorder();
         _stopping = false;
         ArmContinuousDrain(run);
@@ -450,6 +501,7 @@ public sealed partial class SessionCoordinator
         if (_stream is not { Cont: { } } run || run.Id != e.Id) return;
         Notify(NoticeKind.Warning, e.Message);
         Log("recognizer", "audio_lost", reason: e.Code);
+        if (run.Sink is not null) run.EndCode ??= VoiceCodes.Overloaded; // 欠落位置より前の確定を送り終えてから、失敗として終える
         if (_state == SessionState.Recording) BeginStreamStop();
     }
 
@@ -476,7 +528,8 @@ public sealed partial class SessionCoordinator
         if (run.Cont is not { } c || run.IntakeEnded || run.FlushDeadlineTs == 0 || Now() < run.FlushDeadlineTs || c.DrainIncomplete) return;
         c.DrainIncomplete = true;
         Notify(NoticeKind.Warning, "時間内に認識できなかった音声があります。確定した部分までを入力します");
-        Log("recognizer", "drain_incomplete", reason: RecoveryCodes.RecognitionBehind);
+        Log("recognizer", "drain_incomplete", reason: run.Sink is null ? RecoveryCodes.RecognitionBehind : RecoveryCodes.DrainDeadline);
+        if (run.Sink is not null) run.EndCode ??= VoiceCodes.Timeout; // 未確定の音声を明示して終端する
         try { c.Drain.Cancel(); } catch (ObjectDisposedException) { }
     }
 

@@ -40,6 +40,7 @@ public sealed partial class SessionCoordinator
         public string? PolishCode { get; set; }  // エンジンモード: 原文へ戻った理由コード
         public bool RawSent { get; set; }
         public bool PolishSent { get; set; }
+        public string Previous { get; set; } = ""; // 連続認識: 直前に確定した原文の末尾（整文の読み取り専用の文脈）
     }
 
     private sealed class StreamRun(long id, CancellationTokenSource cts, RecognitionSetup.Ready recognize, PolishSetup.Ready? polish, IInjectTarget target, StreamingLimits limits)
@@ -59,6 +60,9 @@ public sealed partial class SessionCoordinator
         public ISegmentSink? Sink { get; init; }
         public PolishContext? Context { get; init; }
         public int SentSeq { get; set; }
+        /// <summary>エンジンモード: セッションを失敗として終えるときの voice/1 の理由コード（欠落・遅れの上限や回収期限で未確定の音声を打ち切った）。確定済みの区間を送り終えてから終える。</summary>
+        public string? EndCode { get; set; }
+        public int PolishFallbacks { get; set; }
         public SortedDictionary<int, Seg> Segs { get; } = [];
         public int NextSeq { get; set; } = 1;
         public int LastSeq { get; set; }
@@ -251,6 +255,8 @@ public sealed partial class SessionCoordinator
     private void CancelStream()
     {
         var run = _stream!;
+        // 連続認識は、録音を止めて取り込みが閉じる前に送り手を取り消す（閉じた後だと残りを finish してしまい、abort に進まない）。
+        if (run.Cont is { } cont) { try { cont.Drain.Cancel(); } catch (ObjectDisposedException) { } }
         SafeCancelRecorder();
         _stopping = false;
         var injecting = run.Injecting;
@@ -312,12 +318,13 @@ public sealed partial class SessionCoordinator
             seg.Pcm = null;
             seg.State = SegState.Silent;
             run.Empty++;
+            LogSeg(run, "segment", "silent_threshold", seg);
             ScheduleStream(run);
             return;
         }
         // 論理終端済みでも認識の呼び出しがまだ PCM を持っている区間（ローカルの期限後）は、実処理が終わるまで保持枠に数える。
         var live = run.Segs.Values.Count(s => s != seg && s.State is not (SegState.Done or SegState.Dropped or SegState.Silent or SegState.Held)) + HeldByRunningCalls(run);
-        if (live >= run.Limits.MaxBufferedSegments) MarkDropped(run, seg, VoiceCodes.Overloaded); // 滞留の上限。連番は割り当て、PCM は解放する
+        if (live >= run.Limits.MaxBufferedSegments) MarkDropped(run, seg, VoiceCodes.Overloaded, queueDepth: live); // 滞留の上限。連番は割り当て、PCM は解放する
         ScheduleStream(run);
     }
 
@@ -357,6 +364,9 @@ public sealed partial class SessionCoordinator
         TryFinish(run);
     }
 
+    /// <summary>区間確定から整文を待てる上限。連続認識（Nemotron）は 3 秒、それ以外は 32 秒。プロバイダーの期限（開始から）の短い方が効く。</summary>
+    private static TimeSpan PolishCutoffOf(StreamRun run) => run.Cont is not null ? run.Limits.ContinuousPolishCutoff : run.Limits.PolishCutoff;
+
     private void CheckDeadlines(StreamRun run)
     {
         var now = Now();
@@ -370,20 +380,22 @@ public sealed partial class SessionCoordinator
                     // 期限後も枠は呼び出しが終わるまで解放しない（完了イベントで解放する）。
                     if (flushing || Reached(now, s.ConfirmedTs, run.Limits.RecognitionDeadline))
                     {
+                        var kind = flushing ? RecoveryCodes.DrainDeadline : s.State == SegState.Queued ? RecoveryCodes.RecognitionQueueDeadline : RecoveryCodes.RecognitionRunDeadline;
                         // ローカルの実行中の区間は論理終端するだけで、子の呼び出しは取り消さない（応答を読み切って捨て、パイプを次の区間に使う）。
                         // 子の回収は別の監視期限・セッション終了が決める。クラウドと、待機中の区間は従来どおり。
                         if (!(s.State == SegState.Recognizing && IsLocalEngineRun(run))) CancelSeg(s);
-                        MarkDropped(run, s, VoiceCodes.Timeout);
+                        MarkDropped(run, s, VoiceCodes.Timeout, kind, (long)run.Limits.RecognitionDeadline.TotalMilliseconds);
                     }
                     break;
                 case SegState.AwaitPolish:
-                    if (flushing || Reached(now, s.ConfirmedTs, run.Limits.PolishCutoff)) UseRaw(run, s, VoiceCodes.Timeout);
+                    if (flushing || Reached(now, s.ConfirmedTs, PolishCutoffOf(run)))
+                        UseRaw(run, s, VoiceCodes.Timeout, flushing ? RecoveryCodes.DrainDeadline : RecoveryCodes.PolishQueueDeadline, (long)PolishCutoffOf(run).TotalMilliseconds);
                     break;
                 case SegState.Polishing:
                     if (flushing || now >= s.PolishDeadlineTs)
                     {
                         CancelSeg(s);
-                        UseRaw(run, s, VoiceCodes.Timeout);
+                        UseRaw(run, s, VoiceCodes.Timeout, flushing ? RecoveryCodes.DrainDeadline : RecoveryCodes.PolishRunDeadline, (long)PolishCutoffOf(run).TotalMilliseconds);
                     }
                     break;
                 case SegState.Ready when run.Sink is null: // エンジンモードに出力枠待ちはない（順序は原文の送出側で保つ）
@@ -444,19 +456,20 @@ public sealed partial class SessionCoordinator
             if (s.State != SegState.AwaitPolish) continue;
             var now = Now();
             // 整文は開始から Timeout、かつ区間確定から PolishCutoff 以内（枠待ちも含む）。
-            var deadline = Math.Min(now + Ticks(polish.Timeout), s.ConfirmedTs + Ticks(run.Limits.PolishCutoff));
-            if (deadline <= now) { UseRaw(run, s, VoiceCodes.Timeout); continue; }
+            var deadline = Math.Min(now + Ticks(polish.Timeout), s.ConfirmedTs + Ticks(PolishCutoffOf(run)));
+            if (deadline <= now) { UseRaw(run, s, VoiceCodes.Timeout, RecoveryCodes.PolishQueueDeadline, (long)PolishCutoffOf(run).TotalMilliseconds); continue; }
             s.PolishDeadlineTs = deadline;
             var cts = s.Cts = CancellationTokenSource.CreateLinkedTokenSource(run.Cts.Token);
             cts.CancelAfter(TimeSpan.FromSeconds((double)(deadline - now) / Stopwatch.Frequency));
             s.State = SegState.Polishing;
             run.PolishRunning++;
             var (id, seq, raw, token) = (run.Id, s.Seq, s.Raw!, cts.Token);
+            var context = PolishContextFor(run, s);
             _ = Task.Run(async () =>
             {
                 try
                 {
-                    Post(new SegPolishedEvt(id, seq, await polish.RunAsync(new PolishInput(raw, run.Context), token).ConfigureAwait(false)));
+                    Post(new SegPolishedEvt(id, seq, await polish.RunAsync(new PolishInput(raw, context), token).ConfigureAwait(false)));
                 }
                 catch
                 {
@@ -469,6 +482,12 @@ public sealed partial class SessionCoordinator
             });
         }
     }
+
+    /// <summary>整文に渡す文脈。連続認識では、直前に確定した原文の末尾を読み取り専用の文脈として添える（整文の出力範囲は現在の区間だけ）。</summary>
+    private static PolishContext? PolishContextFor(StreamRun run, Seg s) =>
+        run.Cont is null || s.Previous.Length == 0
+            ? run.Context
+            : (run.Context ?? new PolishContext("", "", "", [], [])) with { Previous = s.Previous };
 
     /// <summary>連番順の出力。先頭が出力済み・欠落・無音なら進め、投入できる状態なら一件だけ送出する。後続が先に終わっても追い越さない。</summary>
     private void AdvanceOutput(StreamRun run)
@@ -525,18 +544,20 @@ public sealed partial class SessionCoordinator
             s.Pcm = null;
             var text = e.Result?.Text.Trim() ?? "";
             if (e.Error is not null) MarkDropped(run, s);
-            else if (run.Sink is not null && DeadlinePassed(run, s)) MarkDropped(run, s, VoiceCodes.Timeout); // 期限後の成功は、点検 Tick より先に届いても採らない
-            else if (run.Sink is not null && System.Text.Encoding.UTF8.GetByteCount(text) > MaxSegmentTextBytes) MarkDropped(run, s);
+            else if (run.Sink is not null && DeadlinePassed(run, s)) MarkDropped(run, s, VoiceCodes.Timeout, RecoveryCodes.RecognitionRunDeadline, (long)run.Limits.RecognitionDeadline.TotalMilliseconds); // 期限後の成功は、点検 Tick より先に届いても採らない
+            else if (run.Sink is not null && System.Text.Encoding.UTF8.GetByteCount(text) > MaxSegmentTextBytes) MarkDropped(run, s, VoiceCodes.RecognitionFailed, RecoveryCodes.RawTooLarge);
             else if (text.Length == 0)
             {
                 s.State = SegState.Silent; // 空の結果は欠落とは別に数える（固定分割では無音かどうか判別できない）
                 run.Empty++;
+                LogSeg(run, "segment", "silent_empty", s);
                 run.ConsecDropped = 0;
             }
             else
             {
                 BackendReported?.Invoke(e.Result!.Backend);
                 s.Raw = text;
+                LogSeg(run, "recognize", "ok", s);
                 if (run.Sink is null) RecAdopt(s.Seq, text); // 認識原文を採用した時点で回収へ登録する
                 if (run.Polish is null) { s.Final = text; s.State = SegState.Ready; }
                 else s.State = SegState.AwaitPolish;
@@ -559,8 +580,11 @@ public sealed partial class SessionCoordinator
                 s.Final = e.Result.Text.Trim();
                 if (run.Sink is null) RecAdopt(s.Seq, s.Final); // 整文を採用したら同じ区間を更新する
                 s.State = SegState.Ready;
+                LogSeg(run, "polish", "ok", s);
             }
-            else UseRaw(run, s, e.Result.IsSuccess || e.Result.Failure != PolishFailure.Timeout ? VoiceCodes.PolishFailed : VoiceCodes.Timeout);
+            else if (e.Result.IsSuccess || e.Result.Failure != PolishFailure.Timeout)
+                UseRaw(run, s, VoiceCodes.PolishFailed, run.Sink is not null && e.Result.IsSuccess && !string.IsNullOrWhiteSpace(e.Result.Text) ? RecoveryCodes.PolishTooLarge : null);
+            else UseRaw(run, s, VoiceCodes.Timeout, RecoveryCodes.PolishRunDeadline, (long)PolishCutoffOf(run).TotalMilliseconds);
         }
         ScheduleStream(run);
     }
@@ -662,8 +686,10 @@ public sealed partial class SessionCoordinator
         return Math.Max(0, run.RecRunning - run.Segs.Values.Count(s => s.State == SegState.Recognizing));
     }
 
-    private void MarkDropped(StreamRun run, Seg s, string code = VoiceCodes.RecognitionFailed)
+    /// <param name="detail">診断ログだけに使う詳細な理由（期限の内訳など）。voice/1 には <paramref name="code"/> だけを送る。</param>
+    private void MarkDropped(StreamRun run, Seg s, string code = VoiceCodes.RecognitionFailed, string? detail = null, long? budgetMs = null, int? queueDepth = null)
     {
+        LogSeg(run, "segment", "failed", s, detail ?? code, deadlineKind: detail is not null && detail != code ? detail : null, budgetMs: budgetMs, queueDepth: queueDepth);
         s.State = SegState.Dropped;
         s.Code = code;
         s.Pcm = null;
@@ -679,8 +705,10 @@ public sealed partial class SessionCoordinator
     }
 
     /// <summary>整文できなかった（時間切れ・失敗・空）ので、認識原文を出力候補にする。</summary>
-    private static void UseRaw(StreamRun run, Seg s, string code = VoiceCodes.PolishFailed)
+    private void UseRaw(StreamRun run, Seg s, string code = VoiceCodes.PolishFailed, string? detail = null, long? budgetMs = null, int? queueDepth = null)
     {
+        if (run.Sink is not null) run.PolishFallbacks++;
+        LogSeg(run, "polish", "fallback", s, detail ?? code, deadlineKind: detail is not null && detail != code ? detail : null, budgetMs: budgetMs, queueDepth: queueDepth);
         s.PolishCode = code;
         s.Final = s.Raw;
         s.RawFallback = true;

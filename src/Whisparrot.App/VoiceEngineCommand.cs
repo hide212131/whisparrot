@@ -4,7 +4,9 @@ using Whisparrot.Core.Settings;
 using Whisparrot.Infrastructure;
 using Whisparrot.Infrastructure.ChatGpt;
 using Whisparrot.Infrastructure.Audio;
+using Whisparrot.Infrastructure.Logging;
 using Whisparrot.Infrastructure.Models;
+using Whisparrot.Infrastructure.Nemotron;
 using Whisparrot.Infrastructure.Network;
 using Whisparrot.Infrastructure.Polish;
 using Whisparrot.Infrastructure.Recognition;
@@ -61,14 +63,36 @@ internal static class VoiceEngineCommand
                 },
                 // 区間専用: 言語・スレッド数・音声コンテキスト（区間長から）を録音開始時に固定し、推論状態までセッション内で再利用する。常駐・ファイル入力は従来の一括認識のまま。
                 Segment: new LocalSegmentOptions(() => snapshot.Recognition.Language, IntervalSeconds: () => snapshot.Streaming.EffectiveLocalIntervalSeconds)));
-            var recognition = new SettingsRecognizer(() => snapshot, protector, network, local);
+            // Nemotron（連続認識）。モデルを保持する認識ワーカーは接続の寿命まで 1 個だけ保ち、hello.ok の後に読み取り専用の設定から先行準備する。
+            // セッションごとの回収では残し（同じ接続の二度目は準備済み）、接続が終わるとき（下の using）に回収する。モデルの取得はこの子では行わない。
+            using var diagnostics = new JsonlDiagnosticLog(AppPaths.DiagnosticsDirectory, AppInfo.DisplayVersion, component: "engine");
+            using var nemotron = NemotronEngine.Create(NemotronEngine.DefaultWorkerPath, NemotronModel.DefaultPath);
+            nemotron.LogComponent = "engine";
+            nemotron.Diagnostics = diagnostics;
+            var nemotronWanted = false; // 直近に固定した設定で Nemotron を選んでいるか（先行準備の切替の検出）
+            static bool Wants(AppSettings s) => s.Recognition.Engine == RecognitionEngine.Local && s.Recognition.LocalEngine == LocalEngine.Nemotron;
+            var recognition = new SettingsRecognizer(() => snapshot, protector, network, local, continuous: nemotron);
             using var recorder = new WasapiRecorder(() => snapshot.MicrophoneId);
-            using var coordinator = new SessionCoordinator(recorder, recognition, new NoInjector(), polisher, null, () => snapshot.Streaming);
+            using var coordinator = new SessionCoordinator(recorder, recognition, new NoInjector(), polisher, null, () => snapshot.Streaming) { Diagnostics = diagnostics };
 
             var host = new VoiceEngineHost(coordinator, new VoiceEngineOptions
             {
-                BeforeCapture = () => snapshot = store.Load().Settings,
+                // 設定の再読込は capture.begin のたびに行う。先行準備と一致すれば（準備済みなら）そのまま使い、変わっていれば切り替える。
+                BeforeCapture = () =>
+                {
+                    snapshot = store.Load().Settings;
+                    var wants = Wants(snapshot);
+                    if (wants && !nemotronWanted) nemotron.PrepareInBackground();
+                    else if (!wants && nemotronWanted) nemotron.ReleaseWhenIdle();
+                    nemotronWanted = wants;
+                },
                 ReleaseRecognizer = () => local.ReleaseWorkerAsync(WorkerReleaseWait),
+                OnHandshake = () =>
+                {
+                    nemotronWanted = Wants(snapshot);
+                    if (nemotronWanted) nemotron.PrepareInBackground(); // 待たない（接続・ハンドシェイクを準備で遅らせない）
+                },
+                Diagnostics = diagnostics,
             });
             return host.RunAsync(handoff, CancellationToken.None).GetAwaiter().GetResult();
         }

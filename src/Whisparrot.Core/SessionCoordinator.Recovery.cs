@@ -47,6 +47,7 @@ public sealed partial class SessionCoordinator
     private int _attemptSeq;
     private long _curRecId;
     private string _curLogId = "";
+    private string _logComponent = "standalone"; // エンジンモードの録音は "engine"（session_id は Hane が発行した voice/1 の sessionId）
     private long _curStartTs;
     private RecoveryView? _recView;
 
@@ -171,6 +172,7 @@ public sealed partial class SessionCoordinator
             if (!_recItems.Any(i => i.RecordingId == id)) _recUnrecognized.Remove(id);
         _reinject = null; // 録音開始は明示操作。確認待ちは破棄する（本文は残る）
         _curRecId = _sessionId;
+        _logComponent = "standalone";
         _curLogId = Guid.NewGuid().ToString("N");
         _curStartTs = Stopwatch.GetTimestamp();
         PublishRecovery();
@@ -207,7 +209,7 @@ public sealed partial class SessionCoordinator
         try
         {
             var ms = _curStartTs == 0 ? 0 : (long)((Stopwatch.GetTimestamp() - _curStartTs) * 1000.0 / Stopwatch.Frequency);
-            Diagnostics.Write(new DiagnosticEntry("standalone", _curLogId, ms, stage, outcome, reason, seq, attempt,
+            Diagnostics.Write(new DiagnosticEntry(_logComponent, _curLogId, ms, stage, outcome, reason, seq, attempt,
                 effect is { } e ? EffectName(e) : null, route, deadlineKind, budgetMs, stageMs, queueDepth));
         }
         catch { /* 診断の失敗で録音・回収を止めない */ }

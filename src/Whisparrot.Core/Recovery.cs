@@ -51,6 +51,29 @@ public static class RecoveryCodes
     public const string RecognitionBehind = "recognition_behind";
     public const string AudioLost = "audio_lost";
 
+    // エンジンモード（voice/1）の診断。Hane へは送らず、固定コードでローカル診断ログにだけ残す（設計 B §2・§3）。
+    public const string EngineBusy = "engine_busy";
+    public const string RecognitionUnavailable = "recognition_unavailable";
+    public const string RecognitionQueueDeadline = "recognition_queue_deadline";
+    public const string RecognitionRunDeadline = "recognition_run_deadline";
+    public const string PolishQueueDeadline = "polish_queue_deadline";
+    public const string PolishRunDeadline = "polish_run_deadline";
+    public const string DrainDeadline = "drain_deadline";
+    public const string PolishCutoff = "polish_cutoff";
+    public const string RawTooLarge = "raw_too_large";
+    public const string PolishTooLarge = "polish_too_large";
+    public const string SegmentLimit = "segment_limit";
+    public const string HelloRejected = "hello_rejected";
+    public const string HelloTimeout = "hello_timeout";
+    public const string ServerMismatch = "server_mismatch";
+    public const string ConnectFailed = "connect_failed";
+    public const string ProtocolRejected = "protocol_rejected";
+    public const string SessionActive = "session_active";
+    public const string UnknownSession = "unknown_session";
+    public const string WriteDeadline = "write_deadline";
+    public const string ConnectionLost = "connection_lost";
+    public const string EventsUnsent = "events_unsent";
+
     public const string Unknown = "unknown_code";
 
     private static readonly HashSet<string> Known =
@@ -60,6 +83,12 @@ public static class RecoveryCodes
         HaneRejected, HaneUnconfirmed, PolishNotApplied, AutoStopped,
         NemotronModelMissing, NemotronModelInvalid, NemotronModelDownloading, NemotronWorkerMissing, NemotronWorkerFailed, NemotronHaneLinked,
         RecognitionBehind, AudioLost,
+        EngineBusy, RecognitionUnavailable, RecognitionQueueDeadline, RecognitionRunDeadline, PolishQueueDeadline, PolishRunDeadline, DrainDeadline,
+        PolishCutoff, RawTooLarge, PolishTooLarge, SegmentLimit, HelloRejected, HelloTimeout, ServerMismatch, ConnectFailed, ProtocolRejected,
+        SessionActive, UnknownSession, WriteDeadline, ConnectionLost, EventsUnsent,
+        // voice/1 の理由コード（VoiceCodes）。エンジンの失敗記録にそのまま使う。
+        VoiceCodes.MicrophoneUnavailable, VoiceCodes.MicrophoneLost, VoiceCodes.Timeout, VoiceCodes.Overloaded, VoiceCodes.RecognitionFailed,
+        VoiceCodes.PolishFailed, VoiceCodes.EngineFailed,
     ];
 
     /// <summary>未知の外部コード・自由文は <see cref="Unknown"/> に集約する（ログへ自由文を出さない）。</summary>

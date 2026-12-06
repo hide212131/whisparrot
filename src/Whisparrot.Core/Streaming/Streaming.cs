@@ -191,6 +191,9 @@ public sealed record StreamingLimits
     /// <summary>連続認識の遅れ（録音位置 − 認識済み位置）がこの長さに達したら一度だけ警告する。</summary>
     public TimeSpan ContinuousLagWarn { get; init; } = TimeSpan.FromSeconds(16);
 
+    /// <summary>連続認識（Nemotron）の整文を待てる上限（設計 §2: 区間確定から 3 秒、待ち行列を含む）。プロバイダー期限の短い方で原文へ戻る。</summary>
+    public TimeSpan ContinuousPolishCutoff { get; init; } = TimeSpan.FromSeconds(3);
+
     /// <summary>最初の非空の暫定結果から未確定のまま続いたら強制終端するまでの音声時間（設計 §2: 6 秒）。</summary>
     public int ContinuousForceEndpointMs { get; init; } = 6000;
 }

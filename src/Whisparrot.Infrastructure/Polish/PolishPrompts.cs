@@ -38,6 +38,7 @@ public static class PolishPrompts
             w.WriteStartObject();
             w.WriteString("utterance", input.Utterance);
             if (c.Before.Length > 0) w.WriteString("before", c.Before);
+            if (c.Previous.Length > 0) w.WriteString("previous", c.Previous);
             if (c.After.Length > 0) w.WriteString("after", c.After);
             if (c.Title.Length > 0) w.WriteString("title", c.Title);
             WriteList(w, "metadata", c.Metadata);

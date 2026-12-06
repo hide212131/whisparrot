@@ -42,6 +42,15 @@ public sealed class VoiceEngineOptions
     /// 何度呼んでも効果は重ならない。次の <c>capture.begin</c> は直前の回収が終わってから受け付ける。
     /// </summary>
     public Func<Task>? ReleaseRecognizer { get; init; }
+
+    /// <summary><c>hello.ok</c> を受けて録音制御を受け付け始めた直後に呼ぶ（接続ごとに一度）。認識の先行準備に使う。接続・ハンドシェイクを待たせないので、重い処理は背景で行うこと。</summary>
+    public Action? OnHandshake { get; init; }
+
+    /// <summary>
+    /// ローカル診断（設計 B §2・§3）。接続の拒否・契約違反・書き込み期限切れ・接続喪失・送れなかったイベントを固定コードで記録する。
+    /// 記録するのは接続段階・sessionId・件数・経過時間だけで、本文・文脈・接続先・トークンは含めない。書き込みの成功は Hane の受信確認ではなく、書き込み成功を受信として扱わない。
+    /// </summary>
+    public IDiagnosticLog Diagnostics { get; init; } = NullDiagnosticLog.Instance;
 }
 
 /// <summary>
@@ -55,10 +64,23 @@ public sealed class VoiceEngineHost(SessionCoordinator coordinator, VoiceEngineO
     public const int ExitHandshake = 2;
 
     private readonly VoiceEngineOptions _o = options ?? new();
-    private readonly Channel<JsonObject> _outbox = Channel.CreateUnbounded<JsonObject>(new UnboundedChannelOptions { SingleReader = true });
+    private readonly Channel<Outgoing> _outbox = Channel.CreateUnbounded<Outgoing>(new UnboundedChannelOptions { SingleReader = true });
+    private readonly long _startTs = System.Diagnostics.Stopwatch.GetTimestamp();
+    private int _pending; // 積んだが書き終えていないフレームの数（診断のキュー深さ）
+
+    /// <summary>送信待ちのフレーム。<paramref name="Ts"/> は積んだ時刻（キュー滞留の計測用）。</summary>
+    private readonly record struct Outgoing(JsonObject Frame, long Ts);
     private EventSink? _active; // 読み取りスレッドとコーディネーターのスレッドの両方から見る
     private Task _release = Task.CompletedTask; // 直近のセッション終了時の回収（_lock の下で読み書きする）
     private readonly object _lock = new();
+
+    private static long MsSince(long ts) => (long)((System.Diagnostics.Stopwatch.GetTimestamp() - ts) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+
+    private void Log(string sessionId, string stage, string outcome, string? reason = null, long? sinceTs = null, long? stageMs = null, long? budgetMs = null, int? queueDepth = null, int? seq = null)
+    {
+        try { _o.Diagnostics.Write(new DiagnosticEntry("engine", sessionId, MsSince(sinceTs ?? _startTs), stage, outcome, reason, seq, StageMs: stageMs, BudgetMs: budgetMs, QueueDepth: queueDepth)); }
+        catch { /* 診断の失敗で接続・録音を止めない */ }
+    }
 
     public async Task<int> RunAsync(VoiceHandoff handoff, CancellationToken ct)
     {
@@ -69,10 +91,18 @@ public sealed class VoiceEngineHost(SessionCoordinator coordinator, VoiceEngineO
             connect.CancelAfter(_o.HelloTimeout);
             await pipe.ConnectAsync(connect.Token).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException or OperationCanceledException) { return ExitHandshake; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException or OperationCanceledException)
+        {
+            Log("", "link", "hello_failed", ex is OperationCanceledException or TimeoutException ? RecoveryCodes.HelloTimeout : RecoveryCodes.ConnectFailed, budgetMs: (long)_o.HelloTimeout.TotalMilliseconds);
+            return ExitHandshake;
+        }
 
         // 接続先が親でなければトークンを送らない。
-        if (_o.ServerPid(pipe) != (uint)handoff.ParentPid) return ExitHandshake;
+        if (_o.ServerPid(pipe) != (uint)handoff.ParentPid)
+        {
+            Log("", "link", "hello_failed", RecoveryCodes.ServerMismatch);
+            return ExitHandshake;
+        }
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
@@ -82,25 +112,42 @@ public sealed class VoiceEngineHost(SessionCoordinator coordinator, VoiceEngineO
                 hello.CancelAfter(_o.HelloTimeout);
                 await HaneWire.WriteAsync(pipe, VoiceProtocol.Hello(handoff.Token, _o.OwnPid), hello.Token).ConfigureAwait(false);
                 var reply = await HaneWire.ReadAsync(pipe, hello.Token).ConfigureAwait(false);
-                if (VoiceProtocol.ParseCommand(reply)?.Type != "hello.ok") return ExitHandshake;
+                if (VoiceProtocol.ParseCommand(reply)?.Type != "hello.ok")
+                {
+                    Log("", "link", "hello_failed", RecoveryCodes.HelloRejected);
+                    return ExitHandshake;
+                }
             }
         }
-        catch (Exception ex) when (ex is IOException or HaneWire.FrameException or OperationCanceledException or ObjectDisposedException) { return ExitHandshake; }
+        catch (Exception ex) when (ex is IOException or HaneWire.FrameException or OperationCanceledException or ObjectDisposedException)
+        {
+            Log("", "link", "hello_failed", ex is OperationCanceledException ? RecoveryCodes.HelloTimeout : RecoveryCodes.ConnectionLost, budgetMs: (long)_o.HelloTimeout.TotalMilliseconds);
+            return ExitHandshake;
+        }
 
+        Log("", "link", "connected");
         var writer = Task.Run(() => WriteLoopAsync(pipe, cts));
         try
         {
+            try { _o.OnHandshake?.Invoke(); } catch { /* 先行準備の失敗で接続を止めない */ }
             await ReadLoopAsync(pipe, cts.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or HaneWire.FrameException or OperationCanceledException or ObjectDisposedException) { }
         finally
         {
             // どの終わり方でも録音を解放する（取消 → 以後のイベントは破棄される）。
-            lock (_lock) _active = null;
+            string? lost;
+            lock (_lock) { lost = _active?.SessionId; _active = null; }
             coordinator.Cancel();
             _outbox.Writer.TryComplete();
             cts.Cancel();
             try { await writer.ConfigureAwait(false); } catch { }
+            // 接続喪失後に送れなかったイベントは、ローカル終端として一度だけ記録する。書き込み成功は Hane の受信確認ではない。
+            var unsent = 0;
+            while (_outbox.Reader.TryRead(out _)) { unsent++; Interlocked.Decrement(ref _pending); }
+            if (lost is not null) Log(lost, "link", "session_lost", RecoveryCodes.ConnectionLost);
+            if (unsent > 0) Log(lost ?? "", "link", "events_unsent", RecoveryCodes.EventsUnsent, queueDepth: unsent);
+            Log("", "link", "disconnected");
             await ReleaseRecognizerAsync().ConfigureAwait(false); // 認識の子を残さない
         }
         return ExitOk;
@@ -112,27 +159,34 @@ public sealed class VoiceEngineHost(SessionCoordinator coordinator, VoiceEngineO
         {
             var frame = await HaneWire.ReadAsync(pipe, ct).ConfigureAwait(false);
             var cmd = VoiceProtocol.ParseCommand(frame);
-            if (cmd is null) return; // 契約違反: 閉じる
+            if (cmd is null) { Log("", "link", "contract_violation", RecoveryCodes.ProtocolRejected); return; } // 契約違反: 閉じる
             switch (cmd.Type)
             {
                 case "capture.begin":
                     EventSink sink;
                     lock (_lock)
                     {
-                        if (_active is not null) return; // 同時に一セッション
+                        if (_active is not null)
+                        {
+                            Log(cmd.SessionId!, "session", "begin_rejected", RecoveryCodes.SessionActive); // 同時に一セッション。契約違反として閉じる
+                            return;
+                        }
                         sink = _active = new EventSink(this, cmd.SessionId!);
                     }
                     await PendingReleaseAsync().ConfigureAwait(false); // 前のセッションの子が消えてから始める
                     try { _o.BeforeCapture?.Invoke(); } catch { /* 設定を読み直せなくても直前の固定値で続ける */ }
-                    coordinator.BeginCapture(sink, cmd.Context);
+                    coordinator.BeginCapture(sink, cmd.Context, cmd.SessionId);
                     break;
                 case "capture.stop":
                     if (IsActive(cmd.SessionId!)) coordinator.Stop(); // 終了済み・未知の ID は何もしない
+                    else Log(cmd.SessionId!, "link", "stale_command", RecoveryCodes.UnknownSession);
                     break;
                 case "capture.cancel":
                     if (IsActive(cmd.SessionId!)) coordinator.Cancel();
+                    else Log(cmd.SessionId!, "link", "stale_command", RecoveryCodes.UnknownSession);
                     break;
                 default:
+                    Log("", "link", "contract_violation", RecoveryCodes.ProtocolRejected);
                     return; // 認証後の hello.ok など
             }
         }
@@ -147,11 +201,26 @@ public sealed class VoiceEngineHost(SessionCoordinator coordinator, VoiceEngineO
     {
         try
         {
-            await foreach (var frame in _outbox.Reader.ReadAllAsync().ConfigureAwait(false))
+            await foreach (var (frame, ts) in _outbox.Reader.ReadAllAsync().ConfigureAwait(false))
             {
+                Interlocked.Decrement(ref _pending);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
                 timeout.CancelAfter(_o.WriteTimeout);
-                await HaneWire.WriteAsync(pipe, frame, timeout.Token).ConfigureAwait(false);
+                try
+                {
+                    await HaneWire.WriteAsync(pipe, frame, timeout.Token).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is IOException or OperationCanceledException or HaneWire.FrameException or ObjectDisposedException)
+                {
+                    // 書き込み期限切れと接続喪失を区別する。どちらもこのフレームは Hane に届いたか分からない（書き込み成功も受信確認ではない）。
+                    var deadline = ex is OperationCanceledException && !cts.IsCancellationRequested;
+                    Log(SessionOf(frame), "link", "write_failed", deadline ? RecoveryCodes.WriteDeadline : RecoveryCodes.ConnectionLost,
+                        stageMs: MsSince(ts), budgetMs: (long)_o.WriteTimeout.TotalMilliseconds, queueDepth: Volatile.Read(ref _pending), seq: SeqOf(frame));
+                    throw;
+                }
+                var waited = MsSince(ts);
+                if ((string?)frame["type"] == "session.end") Log(SessionOf(frame), "link", "end_written", stageMs: waited, queueDepth: Volatile.Read(ref _pending)); // 積んでから書き終えるまで
+                else if (waited >= SlowFrameMs) Log(SessionOf(frame), "link", "frame_slow", stageMs: waited, queueDepth: Volatile.Read(ref _pending), seq: SeqOf(frame));
             }
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or HaneWire.FrameException or ObjectDisposedException)
@@ -159,6 +228,12 @@ public sealed class VoiceEngineHost(SessionCoordinator coordinator, VoiceEngineO
             cts.Cancel(); // 書けない: 接続を失ったものとして読み取りを止める
         }
     }
+
+    private const long SlowFrameMs = 1000;
+
+    private static string SessionOf(JsonObject frame) => frame["sessionId"] is JsonValue v && v.TryGetValue<string>(out var s) ? s : "";
+
+    private static int? SeqOf(JsonObject frame) => frame["seq"] is JsonValue v && v.TryGetValue<int>(out var n) ? n : null;
 
     private void Release(EventSink sink)
     {
@@ -194,6 +269,8 @@ public sealed class VoiceEngineHost(SessionCoordinator coordinator, VoiceEngineO
     {
         private int _eventNo;
         private bool _ended;
+        private bool _dropLogged;
+        private readonly long _startTs = System.Diagnostics.Stopwatch.GetTimestamp();
 
         public string SessionId { get; } = sessionId;
 
@@ -242,7 +319,13 @@ public sealed class VoiceEngineHost(SessionCoordinator coordinator, VoiceEngineO
             if (_ended) return;
             o["sessionId"] = SessionId;
             o["eventNo"] = ++_eventNo;
-            host._outbox.Writer.TryWrite(o);
+            Interlocked.Increment(ref host._pending);
+            if (host._outbox.Writer.TryWrite(new Outgoing(o, System.Diagnostics.Stopwatch.GetTimestamp()))) return;
+            Interlocked.Decrement(ref host._pending);
+            // 接続を失って送れない。ローカル終端として一度だけ記録する。
+            if (_dropLogged) return;
+            _dropLogged = true;
+            host.Log(SessionId, "link", "event_dropped", RecoveryCodes.ConnectionLost, sinceTs: _startTs, seq: SeqOf(o));
         }
     }
 }
