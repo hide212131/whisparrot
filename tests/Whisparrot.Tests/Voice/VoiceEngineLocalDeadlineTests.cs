@@ -385,7 +385,7 @@ public sealed class VoiceEngineLocalDeadlineTests
         var expectedNames = new[] { "session.capture_begin", "recognizer.prepared", "segment.cut", "recognize.start", "recognize.done", "raw.emit" };
         foreach (var expected in expectedNames)
             Assert.Contains(expected, names);
-        var allowed = new HashSet<string> { "interval_s", "local", "ok", "again", "seq", "samples", "loop_delay_ms", "queued_ms", "fault", "rms_ppm", "peak_ppm", "silent" };
+        var allowed = new HashSet<string> { "interval_s", "local", "ok", "again", "seq", "samples", "loop_delay_ms", "queued_ms", "fault", "rms_ppm", "peak_ppm", "silent", "continuous" };
         Assert.All(events.Where(e => expectedNames.Contains(e.Name)), // 静的な Sink には並行する他のテスト（子プロセスの記録など）の事象も入る
             e => Assert.All(e.Fields.Keys, k => Assert.Contains(k, allowed)));
         Assert.DoesNotContain(events, e => e.Name.Contains("文") || e.Fields.Keys.Any(k => k.Contains("文")));

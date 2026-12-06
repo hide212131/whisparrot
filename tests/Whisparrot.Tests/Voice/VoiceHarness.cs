@@ -37,7 +37,8 @@ internal sealed class VoiceTestHost : IAsyncDisposable
     public IReadOnlyList<JsonObject> Events => _events.ToArray();
 
     /// <summary>エンジンを起動して接続・認証を済ませる。<paramref name="serverPid"/> で接続先 PID の照合を差し替えられる（既定は自プロセス）。</summary>
-    public static async Task<VoiceTestHost> StartAsync(EngineRig rig, uint? serverPid = null, int? parentPid = null, bool acceptHello = true, Func<Task>? releaseRecognizer = null)
+    public static async Task<VoiceTestHost> StartAsync(EngineRig rig, uint? serverPid = null, int? parentPid = null, bool acceptHello = true, Func<Task>? releaseRecognizer = null,
+        IDiagnosticLog? diagnostics = null, Action? onHandshake = null)
     {
         var host = new VoiceTestHost(rig);
         var self = (uint)Environment.ProcessId;
@@ -47,6 +48,8 @@ internal sealed class VoiceTestHost : IAsyncDisposable
             HelloTimeout = TimeSpan.FromSeconds(3),
             WriteTimeout = TimeSpan.FromSeconds(3),
             ReleaseRecognizer = releaseRecognizer,
+            Diagnostics = diagnostics ?? NullDiagnosticLog.Instance,
+            OnHandshake = onHandshake,
         };
         var handoff = new VoiceHandoff(host.PipeName, Token, parentPid ?? (int)self);
         host.Engine = Task.Run(() => new VoiceEngineHost(rig.Coordinator, options).RunAsync(handoff, CancellationToken.None));

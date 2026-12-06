@@ -71,6 +71,9 @@ public sealed class NemotronEngine : IContinuousRecognizer, IDisposable
     /// <summary>診断ログ（本文・パスを含まない固定コードだけ）。</summary>
     public IDiagnosticLog Diagnostics { get; set; } = NullDiagnosticLog.Instance;
 
+    /// <summary>診断ログの <c>component</c>。常駐アプリは "standalone"、エンジンモード（Hane 連携）の子プロセスは "engine"。</summary>
+    public string LogComponent { get; set; } = "standalone";
+
     /// <summary>実際に使っているワーカーの世代（テスト・診断用）。</summary>
     internal uint Generation { get { lock (_gate) return _generation; } }
 
@@ -324,7 +327,7 @@ public sealed class NemotronEngine : IContinuousRecognizer, IDisposable
         try
         {
             var ms = (long)((Stopwatch.GetTimestamp() - _startTs) * 1000.0 / Stopwatch.Frequency);
-            Diagnostics.Write(new DiagnosticEntry("standalone", _logId, ms, "nemotron", outcome, reason, StageMs: stageMs));
+            Diagnostics.Write(new DiagnosticEntry(LogComponent, _logId, ms, "nemotron", outcome, reason, StageMs: stageMs));
         }
         catch { /* 診断の失敗で認識を止めない */ }
     }

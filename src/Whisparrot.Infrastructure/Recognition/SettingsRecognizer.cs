@@ -13,7 +13,7 @@ namespace Whisparrot.Infrastructure.Recognition;
 /// ローカルで <c>local_engine = nemotron</c> のときは、連続認識（<paramref name="continuous"/>）を単体の通常録音へ渡す（Nemotron 設計 §2・§3）。
 /// 準備中なら連続認識を選び（録音側が有界バッファで待つ）、使用不能（モデルなし・破損・取得中・ワーカーなし・障害）ならその回だけ Whisper へ切り替える。
 /// Whisper も使えなければ録音を始めない。設定の自動書き換えとクラウドへの暗黙の送信はしない。
-/// エンジンモード・ファイル入力（<see cref="PrepareBatch"/>）は従来どおり Whisper。
+/// 連続認識は単体の通常録音とエンジンモード（voice/1）の両方が使う。ファイル入力（<see cref="PrepareBatch"/>）は従来どおり Whisper（一括）。
 /// </para>
 /// </summary>
 public sealed class SettingsRecognizer(

@@ -244,9 +244,9 @@ public sealed partial class SessionCoordinator : IDisposable
         catch { return null; } // 記録できなければ従来の「投入時点の前景」へ倒す
     }
 
-    private RecognitionSetup PrepareRecognition(bool forEngine = false)
+    private RecognitionSetup PrepareRecognition()
     {
-        try { return forEngine ? _recognition.PrepareBatch() : _recognition.Prepare(); }
+        try { return _recognition.Prepare(); }
         catch { return new RecognitionSetup.Unconfigured("認識の設定を読み込めません"); }
     }
 
