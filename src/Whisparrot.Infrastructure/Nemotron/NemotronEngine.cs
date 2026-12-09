@@ -56,16 +56,22 @@ public sealed class NemotronEngine : IContinuousRecognizer, IDisposable
     public static NemotronEngine Create(Func<string?> workerPath, string modelPath, Func<bool>? modelDownloading = null) =>
         new(workerPath, modelPath, new NemotronProcessLauncher(), modelDownloading);
 
+    /// <summary>exe に同梱したワーカーの展開済みパスを返す関数（アプリ起動時に設定。同梱なし・展開失敗は null）。未設定なら同梱は無いものとして扱う。</summary>
+    public static Func<string?>? BundledWorker { get; set; }
+
     /// <summary>
-    /// 既定のワーカーの場所。環境変数 <c>WHISPARROT_NEMO_WORKER</c>（絶対パス）、なければ exe の隣の <c>nemo-speech-worker\nemo-speech-worker.exe</c>。
-    /// 見つからなければ null。リリース exe への同梱と展開はフェーズ 4。
+    /// 既定のワーカーの場所。優先順は、(1) 環境変数 <c>WHISPARROT_NEMO_WORKER</c>（絶対パス。開発用。指定したのに無効なら他へ落とさず null）、
+    /// (2) exe の隣の <c>nemo-speech-worker\nemo-speech-worker.exe</c>（開発用）、(3) exe に同梱して展開したワーカー（設計 §4）。見つからなければ null。
     /// </summary>
-    public static string? DefaultWorkerPath()
+    public static string? DefaultWorkerPath() =>
+        ResolveWorkerPath(Environment.GetEnvironmentVariable("WHISPARROT_NEMO_WORKER"), AppPaths.AppDirectory, BundledWorker);
+
+    internal static string? ResolveWorkerPath(string? envOverride, string appDirectory, Func<string?>? bundled)
     {
-        var env = Environment.GetEnvironmentVariable("WHISPARROT_NEMO_WORKER");
-        if (!string.IsNullOrWhiteSpace(env)) return Path.IsPathRooted(env) && File.Exists(env) ? env : null;
-        var path = Path.Combine(AppPaths.AppDirectory, "nemo-speech-worker", "nemo-speech-worker.exe");
-        return File.Exists(path) ? path : null;
+        if (!string.IsNullOrWhiteSpace(envOverride)) return Path.IsPathRooted(envOverride) && File.Exists(envOverride) ? envOverride : null;
+        var adjacent = Path.Combine(appDirectory, "nemo-speech-worker", "nemo-speech-worker.exe");
+        if (File.Exists(adjacent)) return adjacent;
+        return bundled?.Invoke();
     }
 
     /// <summary>診断ログ（本文・パスを含まない固定コードだけ）。</summary>

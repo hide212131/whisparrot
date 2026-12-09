@@ -1,5 +1,7 @@
 using Whisparrot.App.Windows;
 using Whisparrot.Core.Update;
+using Whisparrot.Infrastructure;
+using Whisparrot.Infrastructure.Nemotron;
 using Whisparrot.Infrastructure.Recognition;
 using Whisparrot.Infrastructure.Voice;
 
@@ -17,6 +19,11 @@ internal static class Program
 
         var resources = new AssemblyResourceSource(typeof(Program).Assembly);
 
+        // Nemotron ワーカー（設計 §4）。exe に同梱した一式は、必要になった最初の問い合わせで版・RID 別のキャッシュへ検証して展開する。
+        var nemoWorker = new NemotronWorkerRuntime(new AssemblyResourceSource(typeof(Program).Assembly, NemotronWorkerRuntime.ResourcePrefix),
+            AppPaths.RuntimeCacheRoot, AppInfo.Version, NativeRuntime.CurrentRid());
+        NemotronEngine.BundledWorker = nemoWorker.Resolve;
+
         // 認識ワーカー: 二重起動の mutex には掛けない（親が起動する子）。
         if (args.Contains(WorkerHost.Flag)) return WorkerHost.Run(args, resources, AppInfo.Version);
 
@@ -25,6 +32,7 @@ internal static class Program
 
         if (args.Length > 0 && args[0] == TranscribeCommand.Name) return TranscribeCommand.Run(args, resources);
 
+        if (args.Length > 0 && args[0] == "--nemo-worker-info") return Diagnostics.NemoWorkerInfo(nemoWorker);
         if (args.Length > 0 && args[0] == "--native-info") return Diagnostics.NativeInfo(resources);
         if (args.Length > 0 && args[0] == "--clipboard-probe") return Diagnostics.ClipboardProbe(args);
         if (args.Length > 0 && args[0] == "--inject-probe") return Diagnostics.InjectProbe(args);
