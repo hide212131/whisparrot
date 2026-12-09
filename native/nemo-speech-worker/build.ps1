@@ -27,8 +27,9 @@ $lib = Join-Path $NemoBuildDir 'src\asr\nemo_speech_asr_c.lib'
 foreach ($p in @($vcvars, $lib, (Join-Path $NemoSourceDir 'include\nemo_speech\asr.h'), "$LlvmBin\clang-cl.exe")) {
     if (-not (Test-Path $p)) { throw "Not found: $p" }
 }
+$target = if ($Arch -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }  # the LLVM default follows the host, not vcvars
 $exe = Join-Path $OutDir 'nemo-speech-worker.exe'
-$cmd = "`"$vcvars`" >nul && set `"PATH=$LlvmBin;%PATH%`" && clang-cl /nologo /std:c++17 /O2 /EHsc /MD /W3 /I`"$NemoSourceDir\include`" `"$here\worker.cpp`" /Fe:`"$exe`" /Fo:`"$OutDir\worker.obj`" /link /nologo `"$lib`""
+$cmd = "`"$vcvars`" >nul && set `"PATH=$LlvmBin;%PATH%`" && clang-cl --target=$target /nologo /std:c++17 /O2 /EHsc /MD /W3 /I`"$NemoSourceDir\include`" `"$here\worker.cpp`" /Fe:`"$exe`" /Fo:`"$OutDir\worker.obj`" /link /nologo `"$lib`""
 cmd.exe /c $cmd
 if ($LASTEXITCODE -ne 0) { throw "clang-cl failed ($LASTEXITCODE)" }
 Remove-Item -ErrorAction SilentlyContinue "$OutDir\worker.obj"
