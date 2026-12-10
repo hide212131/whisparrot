@@ -11,10 +11,10 @@ public interface INativeResourceSource
     Stream Open(string name);
 }
 
-public sealed class AssemblyResourceSource(Assembly assembly) : INativeResourceSource
+public sealed class AssemblyResourceSource(Assembly assembly, string prefix = NativeRuntime.ResourcePrefix) : INativeResourceSource
 {
     public IReadOnlyList<string> Names { get; } =
-        assembly.GetManifestResourceNames().Where(n => n.StartsWith(NativeRuntime.ResourcePrefix, StringComparison.Ordinal)).ToArray();
+        assembly.GetManifestResourceNames().Where(n => n.StartsWith(prefix, StringComparison.Ordinal)).ToArray();
 
     public Stream Open(string name) =>
         assembly.GetManifestResourceStream(name) ?? throw new FileNotFoundException(name);

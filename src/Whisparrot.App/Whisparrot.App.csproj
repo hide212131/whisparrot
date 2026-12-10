@@ -50,6 +50,20 @@
     </ItemGroup>
   </Target>
 
+  <!--
+    Nemotron ASR ワーカー一式（設計 §4）。-p:NemoWorkerDir=<ステージ先> の中身（nemo-speech-worker.exe・DLL・VC++ ランタイム・licenses\）を
+    そのまま nemo/<相対パス> のリソースとして埋め込む。実行時は NemotronWorkerRuntime が版・RID 別のキャッシュへ検証して展開する。
+    build/publish.ps1 が RID に対応するステージを作って渡す。未指定なら同梱しない（開発ビルド。環境変数や exe 隣の配置で代用できる）。
+  -->
+  <Target Name="EmbedNemoWorker" BeforeTargets="AssignTargetPaths" Condition="'$(NemoWorkerDir)' != ''">
+    <ItemGroup>
+      <_NemoFile Include="$(NemoWorkerDir)\**\*" />
+      <EmbeddedResource Include="@(_NemoFile)" LogicalName="nemo/$([System.String]::Copy('%(_NemoFile.RecursiveDir)%(_NemoFile.Filename)%(_NemoFile.Extension)').Replace('\', '/'))" />
+    </ItemGroup>
+    <Error Condition="!Exists('$(NemoWorkerDir)\nemo-speech-worker.exe')" Text="NemoWorkerDir に nemo-speech-worker.exe がありません: $(NemoWorkerDir)" />
+    <Message Importance="high" Text="Nemotron worker embedded: @(_NemoFile->Count()) files from $(NemoWorkerDir)" />
+  </Target>
+
   <!-- VC++ 再頒布 DLL（Whisper の native が依存）をアプリローカルで同梱する。 -->
   <Target Name="EmbedVcRuntime" BeforeTargets="AssignTargetPaths" Condition="'$(VcRedistDir)' != '' and '$(VcRedistArch)' != ''">
     <ItemGroup>
