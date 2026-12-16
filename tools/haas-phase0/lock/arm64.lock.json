@@ -38,6 +38,16 @@
       "index": "download.visualstudio.microsoft.com"
     },
     {
+      "name": "sentencepiece-license",
+      "version": "0.2.3",
+      "kind": "license-file",
+      "filename": "sentencepiece-LICENSE",
+      "url": "https://raw.githubusercontent.com/google/sentencepiece/v0.2.3/LICENSE",
+      "bytes": 11358,
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "index": "github.com/google/sentencepiece (tag v0.2.3)"
+    },
+    {
       "name": "numpy",
       "version": "2.5.5",
       "kind": "wheel",

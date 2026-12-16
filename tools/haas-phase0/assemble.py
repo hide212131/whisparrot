@@ -193,6 +193,10 @@ def build(rid, out, cache, pyc_python):
     sf_files = list(read_zip_files(fetch(sf, cache)))
     add_lic("soundfile-libsndfile", sf["version"], [(n.split("/")[-1], d) for n, d in sf_files if n.startswith("_soundfile_data/COPYING") or n == "licensing/license_notes.md"])
 
+    # --- wheel に全文が無い部品のライセンス
+    spl = arts["sentencepiece-license"]
+    add_lic("sentencepiece", spl["version"], [("LICENSE", fetch(spl, cache).read_bytes())])
+
     # --- VC++ 再頒布可能 DLL
     vc = arts["vc-redist"]
     vc_exe = fetch(vc, cache)

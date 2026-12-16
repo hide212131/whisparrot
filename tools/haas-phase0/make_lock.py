@@ -117,6 +117,14 @@ def vc_redist(arch):
             "filename": f"vc_redist.{arch}.exe", "url": final, "bytes": n, "sha256": sha, "index": "download.visualstudio.microsoft.com"}
 
 
+def extras():
+    """wheel にライセンス全文が含まれない部品の全文（版の git タグ固定）。"""
+    url = f"https://raw.githubusercontent.com/google/sentencepiece/v{PINS['sentencepiece']}/LICENSE"
+    sha, n = sha_of(url)
+    return [{"name": "sentencepiece-license", "version": PINS["sentencepiece"], "kind": "license-file", "filename": "sentencepiece-LICENSE",
+             "url": url, "bytes": n, "sha256": sha, "index": "github.com/google/sentencepiece (tag v%s)" % PINS["sentencepiece"]}]
+
+
 def upstream():
     out = []
     for fn, expect in UPSTREAM.items():
@@ -132,7 +140,7 @@ def upstream():
 def main():
     up = upstream()
     for rid, c in RIDS.items():
-        arts = [embed(c["embed"]), torch_wheel(c["plat"]), vc_redist(rid)]
+        arts = [embed(c["embed"]), torch_wheel(c["plat"]), vc_redist(rid)] + extras()
         arts += [pypi_wheel(n, v, c["plat"]) for n, v in PINS.items()]
         lock = {
             "lockFormat": 1,
