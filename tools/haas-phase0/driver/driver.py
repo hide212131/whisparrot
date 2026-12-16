@@ -369,6 +369,7 @@ def main():
     ap.add_argument("--threads", type=int, default=2)
     ap.add_argument("--runs", type=int, default=6, help="各 part のデコード回数（初回を含む）")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--ready-only", action="store_true", help="ready まで（cold ready 計測）で終了")
     ap.add_argument("--keep", action="store_true", help="展開物を残す（既定は再利用せず都度展開）")
     ap.add_argument("--reuse", action="store_true", help="展開済みを再利用し展開時間は 0 とする（検証は実施）")
     a = ap.parse_args()
@@ -393,7 +394,7 @@ def main():
     result["cold"] = cold
 
     parts = {}
-    for p in ("part1", "part2"):
+    for p in () if a.ready_only else ("part1", "part2"):
         wv = load_wav(os.path.join(a.audio_dir, p + ".wav"))
         parts[p] = {"wave": wv, "segs": segments(wv), "ref": open(os.path.join(a.refs_dir, "ref-" + p + ".txt"), encoding="utf-8").read(),
                     "wavSha256": sha256_file(os.path.join(a.audio_dir, p + ".wav"))}
@@ -406,6 +407,11 @@ def main():
     result["cold"]["spawnToReadyMs"] = int(w.t_spawn_to_ready * 1000)
     result["ready"] = w.ready
     result["hello"] = w.hello
+    if a.ready_only:
+        result["workerExit"], result["childMemoryFromParent"] = w.close()
+        json.dump(result, open(a.out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+        print(json.dumps({k: result[k] for k in ("rid", "threads", "cold", "ready", "workerExit", "childMemoryFromParent")}, ensure_ascii=False))
+        return
 
     result["runsDetail"] = {}
     rec = 0

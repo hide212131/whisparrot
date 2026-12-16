@@ -49,7 +49,7 @@ def wheel_drop(name, rel):
     if name == "torch":
         if r.startswith(("torch/include/", "torch/lib/libshm/", "torch/lib/libshm_windows/", "torch/lib/mimalloc-")):
             return True
-        if r.startswith(("torch/_inductor/", "torch/_dynamo/", "torch/testing/_internal/", "torch/test/")):
+        if r.startswith(("torch/_inductor/", "torch/_dynamo/", "torch/test/")):
             return True
     if name == "numpy":
         if "/tests/" in r or r.startswith("numpy/_core/include/") or r.startswith("numpy/f2py/") or r.startswith("numpy/typing/tests"):
