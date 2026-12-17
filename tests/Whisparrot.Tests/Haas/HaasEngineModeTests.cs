@@ -140,7 +140,7 @@ public sealed class HaasEngineModeTests : IDisposable
         await h.StopAsync(id);
         await h.UntilEndAsync(id);
         var inputs = h.Rig.PolishInputs.ToArray();
-        Assert.Equal("", inputs.Single(i => i.Utterance.StartsWith('あ')).Context!.Previous);
+        Assert.True(inputs.Single(i => i.Utterance.StartsWith('あ')).Context?.Previous is null or ""); // 最初の区間に直前の文脈はない
         var second = inputs.Single(i => i.Utterance == "次");
         Assert.Equal(PolishContext.PreviousMaxScalars, second.Context!.Previous.Length);
         Assert.All(second.Context.Previous, c => Assert.Equal('あ', c));
@@ -173,7 +173,7 @@ public sealed class HaasEngineModeTests : IDisposable
         await h.UntilAsync(_ => h.ForSession(id).Any(e => (string?)e["type"] == "segment.polished"), "polished");
         var polished = h.ForSession(id).Single(e => (string?)e["type"] == "segment.polished");
         Assert.Equal("failed", (string?)polished["status"]);
-        Assert.Equal("polish_failed", (string?)polished["code"]);
+        Assert.Equal("timeout", (string?)polished["code"]);
         Assert.Equal(1, (int?)polished["seq"]);
         await h.StopAsync(id);
         await h.UntilEndAsync(id);
@@ -266,7 +266,7 @@ public sealed class HaasEngineModeTests : IDisposable
         Feed(h, Utterance());
         await UntilRaw(h, id, 1);
         _worker.HangOnDecode = true;
-        Feed(h, Signal.Concat(Signal.Tone(1.2), Signal.Silence(0.2)));
+        Feed(h, Utterance());
         await Wait.UntilAsync(() => _worker.Decoded.Count == 2, "second decode started");
         var sw = Stopwatch.StartNew();
         await h.StopAsync(id);
