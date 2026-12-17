@@ -27,8 +27,11 @@ public interface IHaasAssetSource
 /// <summary><c>&lt;dir&gt;\haas-runtime-&lt;rid&gt;.zip</c> と <c>haas-runtime-&lt;rid&gt;.manifest.json</c>。</summary>
 public sealed class FileHaasAssetSource(string directory, string rid) : IHaasAssetSource
 {
-    private string ArchivePath => Path.Combine(directory, $"haas-runtime-{rid}.zip");
-    private string ManifestPath => Path.Combine(directory, $"haas-runtime-{rid}.manifest.json");
+    /// <summary>資産の RID 表記（組み立てスクリプトは arm64 / x64）。アプリの RID（win-arm64 / win-x64）から OS 接頭辞を除く。</summary>
+    internal static string AssetRid(string rid) => rid.StartsWith("win-", StringComparison.Ordinal) ? rid[4..] : rid;
+
+    private string ArchivePath => Path.Combine(directory, $"haas-runtime-{AssetRid(rid)}.zip");
+    private string ManifestPath => Path.Combine(directory, $"haas-runtime-{AssetRid(rid)}.manifest.json");
 
     public bool Exists => File.Exists(ArchivePath) && File.Exists(ManifestPath);
 
@@ -200,7 +203,7 @@ public sealed class HaasRuntime : IHaasRuntime
     private HaasRuntimeInfo EnsureCore(CancellationToken ct)
     {
         if (!_source.Exists) throw new HaasRuntimeException(RecoveryCodes.HaasRuntimeMissing);
-        var manifest = ParseManifest(_source.ReadManifest(), _rid);
+        var manifest = ParseManifest(_source.ReadManifest(), FileHaasAssetSource.AssetRid(_rid));
         var finalDir = Path.Combine(RidDirectory, DirPrefix + manifest.Digest[..16]);
         var sw = System.Diagnostics.Stopwatch.StartNew();
 

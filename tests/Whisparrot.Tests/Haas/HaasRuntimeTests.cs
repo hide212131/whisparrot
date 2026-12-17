@@ -10,7 +10,7 @@ namespace Whisparrot.Tests.Haas;
 /// <summary>設計 §2: ランタイム資産の検証・展開（サイズ・SHA-256・マニフェスト照合、不正パス・一覧外・過大展開の拒否、原子的公開、破損キャッシュの再生成）。</summary>
 public sealed class HaasRuntimeTests : IDisposable
 {
-    private const string Rid = "win-x64";
+    private const string Rid = "x64"; // 資産側の RID 表記（アプリの win-x64 は AssetRid で x64 になる）
     private readonly string _root = Path.Combine(Path.GetTempPath(), "haas-rt-" + Guid.NewGuid().ToString("N"));
     private string Assets => Path.Combine(_root, "assets");
     private string Cache => Path.Combine(_root, "cache");
@@ -76,6 +76,13 @@ public sealed class HaasRuntimeTests : IDisposable
     private static async Task<string> CodeOf(Func<Task> act) => (await Assert.ThrowsAsync<HaasRuntimeException>(act)).Code;
 
     private IEnumerable<string> AllDirs() => Directory.Exists(Cache) ? Directory.EnumerateDirectories(Cache, "*", SearchOption.AllDirectories) : [];
+
+    [Theory]
+    [InlineData("win-arm64", "arm64")]
+    [InlineData("win-x64", "x64")]
+    [InlineData("x64", "x64")]
+    public void The_app_rid_maps_to_the_asset_rid(string appRid, string expected) =>
+        Assert.Equal(expected, FileHaasAssetSource.AssetRid(appRid));
 
     [Fact]
     public async Task A_valid_asset_is_extracted_verified_and_published_atomically()
