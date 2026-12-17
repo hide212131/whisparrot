@@ -37,6 +37,24 @@ public interface IContinuousRecognizer
     /// <summary>現在の状態。軽量で、ハッシュ計算・プロセス起動をしない（録音開始の判断で使う）。</summary>
     ContinuousStatus Status { get; }
 
+    /// <summary>診断・表示用の識別子（"nemotron" / "haas"）。診断ログの固定語と、直近の認識先の表示に使う。</summary>
+    string EngineId => "nemotron";
+
+    /// <summary>利用者向けの名称（通知・ピル）。</summary>
+    string DisplayName => "Nemotron";
+
+    /// <summary>この認識器が直近に使用不能・障害へ至った理由コード（<see cref="RecoveryCodes"/>）。未記録なら null。診断・通知の理由に使う。</summary>
+    string? LastFailureCode => null;
+
+    /// <summary>Hane 連携中でこの回だけ Whisper へ切り替えるときの理由コード。</summary>
+    string HaneLinkedCode => RecoveryCodes.NemotronHaneLinked;
+
+    /// <summary>準備済みで録音を始めたときも、ピルに「<see cref="DisplayName"/> で認識中」を示す（暫定文を出さない認識器向け）。</summary>
+    bool AnnouncesActive => false;
+
+    /// <summary>障害時（録音開始後の準備失敗・ワーカー異常）の理由コードの既定。</summary>
+    string FailedCode => RecoveryCodes.NemotronWorkerFailed;
+
     /// <summary>準備を始め（未着手なら起動し、準備中なら同じ作業へ合流し）、準備済みになるまで待つ。録音側の起動要求と先行準備は同じタスクに合流する。</summary>
     Task EnsureReadyAsync(CancellationToken ct);
 
@@ -78,8 +96,11 @@ public enum RecognitionNote
     WhisperFallback,
 }
 
-/// <summary>UI が表示する認識の状況。<paramref name="Partial"/> は現在の発話の暫定文で、ピルだけに出す（区間・外部には出さない）。</summary>
-public sealed record LiveRecognition(RecognitionNote Note, string? Partial)
+/// <summary>
+/// UI が表示する認識の状況。<paramref name="Partial"/> は現在の発話の暫定文で、ピルだけに出す（区間・外部には出さない）。
+/// <paramref name="Engine"/> は連続認識の識別子（<see cref="IContinuousRecognizer.EngineId"/>）。連続認識を使わない回は null。
+/// </summary>
+public sealed record LiveRecognition(RecognitionNote Note, string? Partial, string? Engine = null)
 {
     public static LiveRecognition None { get; } = new(RecognitionNote.None, null);
 }

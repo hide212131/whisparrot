@@ -81,7 +81,7 @@ public static class SettingsJson
             });
             var localEngine = rec.Enum("local_engine", d.Recognition.LocalEngine, new Dictionary<string, LocalEngine>
             {
-                ["whisper"] = LocalEngine.Whisper, ["nemotron"] = LocalEngine.Nemotron,
+                ["whisper"] = LocalEngine.Whisper, ["nemotron"] = LocalEngine.Nemotron, ["haas"] = LocalEngine.Haas,
             });
             var rc = rec.Object("cloud");
             var cloud = new CloudRecognitionSettings(
@@ -213,6 +213,7 @@ public static class SettingsJson
             // 追加キーは既定のとき書かない: 利用者が選ばない限り、この版が書く config.json に新しいキーを増やさない（旧版が未知キーとして拒否しないため）。
             if (s.Recognition.Engine == RecognitionEngine.Cloud) w.WriteString("engine", "cloud");
             if (s.Recognition.LocalEngine == LocalEngine.Nemotron) w.WriteString("local_engine", "nemotron");
+            else if (s.Recognition.LocalEngine == LocalEngine.Haas) w.WriteString("local_engine", "haas");
             if (!s.Recognition.Cloud.IsEmpty)
             {
                 var cloud = s.Recognition.Cloud;
