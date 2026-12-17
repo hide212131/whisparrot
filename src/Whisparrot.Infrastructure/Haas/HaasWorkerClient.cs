@@ -66,9 +66,9 @@ internal sealed class HaasWorkerClient : IAsyncDisposable
             throw new HaasWorkerException(RecoveryCodes.HaasWorkerStartFailed, "Haas ワーカーを起動できませんでした", ex);
         }
         var helloSeen = false;
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
         {
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(timeout);
             // ネイティブ読み取りはキャンセルできないので、期限が来たら子を落として読み取りを解く。
             await using var reg = cts.Token.Register(proc.Kill);
@@ -88,8 +88,9 @@ internal sealed class HaasWorkerClient : IAsyncDisposable
         {
             proc.Kill();
             proc.Dispose();
+            // 期限切れ（準備の期限で子を落とした結果、EOF が先に見えることもある）を最優先で判定する。
+            if (cts.IsCancellationRequested && !ct.IsCancellationRequested) throw new HaasWorkerException(RecoveryCodes.HaasNotReady, "Haas ワーカーの準備が間に合いませんでした", ex);
             if (ex is HaasWorkerException) throw;
-            if (ex is OperationCanceledException && !ct.IsCancellationRequested) throw new HaasWorkerException(RecoveryCodes.HaasNotReady, "Haas ワーカーの準備が間に合いませんでした", ex);
             if (ex is OperationCanceledException) throw;
             if (ex is EndOfStreamException || ex is IOException)
                 throw new HaasWorkerException(helloSeen ? RecoveryCodes.HaasWorkerExit : RecoveryCodes.HaasWorkerStartFailed, "Haas ワーカーが準備中に終了しました", ex);

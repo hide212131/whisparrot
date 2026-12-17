@@ -37,6 +37,9 @@ public sealed class HaasEngine : IContinuousRecognizer, IDisposable
     private readonly TimeSpan _startTimeout;
     private readonly long _modelSize;
     private readonly int _threads;
+    private readonly Func<double, TimeSpan> _decodeTimeout;
+    private readonly TimeSpan _queueLimit;
+    private readonly int _maxRetained;
     private readonly CancellationTokenSource _cts = new();
     private readonly object _gate = new();
     private readonly string _logId = Guid.NewGuid().ToString("N");
@@ -55,8 +58,12 @@ public sealed class HaasEngine : IContinuousRecognizer, IDisposable
     private bool _releaseWhenIdle;
 
     internal HaasEngine(IHaasRuntime runtime, string modelPath, IHaasLauncher launcher, Func<bool>? modelDownloading = null,
-        Func<string, CancellationToken, Task<HaasModelStatus>>? verify = null, TimeSpan? startTimeout = null, long? modelSize = null, int? threads = null)
+        Func<string, CancellationToken, Task<HaasModelStatus>>? verify = null, TimeSpan? startTimeout = null, long? modelSize = null, int? threads = null,
+        Func<double, TimeSpan>? decodeTimeout = null, TimeSpan? queueLimit = null, int? maxRetainedSamples = null)
     {
+        _decodeTimeout = decodeTimeout ?? DefaultDecodeTimeout;
+        _queueLimit = queueLimit ?? QueueToDoneLimit;
+        _maxRetained = maxRetainedSamples ?? MaxRetainedSamples;
         _runtime = runtime;
         _modelPath = modelPath;
         _launcher = launcher;
@@ -70,6 +77,9 @@ public sealed class HaasEngine : IContinuousRecognizer, IDisposable
     /// <summary>実プロセスで起動する。</summary>
     public static HaasEngine Create(IHaasRuntime runtime, string modelPath, Func<bool>? modelDownloading = null) =>
         new(runtime, modelPath, new HaasProcessLauncher(), modelDownloading);
+
+    /// <summary>個別デコードの実行監視（設計 §3）: <c>max(3 秒, 音声秒数 × 0.5 + 2 秒)</c>。</summary>
+    internal static TimeSpan DefaultDecodeTimeout(double audioSeconds) => TimeSpan.FromSeconds(Math.Max(3.0, audioSeconds * 0.5 + 2.0));
 
     /// <summary>設計 §8: intra-op は <c>min(8, max(1, 利用可能な論理 CPU 数 − 1))</c>。<paramref name="env"/>（正の整数）は診断・測定用の上書き。</summary>
     internal static int ResolveThreads(int logicalCpus, string? env)
@@ -458,15 +468,15 @@ public sealed class HaasEngine : IContinuousRecognizer, IDisposable
                 Task space;
                 lock (_lock)
                 {
-                    if (_queuedSamples + _segmenter.RetainedSamples + incoming <= MaxRetainedSamples) return;
+                    if (_queuedSamples + _segmenter.RetainedSamples + incoming <= _engine._maxRetained) return;
                     if (_space.Task.IsCompleted) _space = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     space = _space.Task;
                 }
-                var remaining = QueueToDoneLimit - Stopwatch.GetElapsedTime(waitStart);
+                var remaining = _engine._queueLimit - Stopwatch.GetElapsedTime(waitStart);
                 if (remaining <= TimeSpan.Zero || await Task.WhenAny(space, Task.Delay(remaining, ct)).ConfigureAwait(false) != space)
                 {
                     ct.ThrowIfCancellationRequested();
-                    if (Stopwatch.GetElapsedTime(waitStart) >= QueueToDoneLimit)
+                    if (Stopwatch.GetElapsedTime(waitStart) >= _engine._queueLimit)
                     {
                         Fail(RecoveryCodes.HaasQueueFull, new RecognitionFaultException("Haas の認識待ちが上限に達しました"));
                         ThrowIfFaulted();
@@ -496,10 +506,10 @@ public sealed class HaasEngine : IContinuousRecognizer, IDisposable
                     try
                     {
                         // 待ち行列に入ってから 24 秒を超えた区間は処理しない（滞留の打ち切り）。
-                        if (Stopwatch.GetElapsedTime(job.EnqueuedTs) > QueueToDoneLimit)
+                        if (Stopwatch.GetElapsedTime(job.EnqueuedTs) > _engine._queueLimit)
                             throw new HaasWorkerException(RecoveryCodes.HaasDecodeTimeout, "区間が待ち行列で期限を超えました");
                         var audioSec = seg.Samples.Length / (double)HaasSegmenter.SampleRate;
-                        var timeout = TimeSpan.FromSeconds(Math.Max(3.0, audioSec * 0.5 + 2.0)); // 設計 §3: max(3 秒, 音声秒数 × 0.5 + 2 秒)
+                        var timeout = _engine._decodeTimeout(audioSec);
                         var sw = Stopwatch.StartNew();
                         var r = await _client.DecodeAsync(_recordingId, job.Segment, seg.Samples, timeout, CancellationToken.None).ConfigureAwait(false);
                         var elapsed = sw.ElapsedMilliseconds;
