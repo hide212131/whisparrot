@@ -298,6 +298,45 @@ public sealed class HaasEngineModeTests : IDisposable
         Assert.Equal(0, (int?)end["lastSeq"]);
     }
 
+    // ── 取消・切断 ──
+
+    [Fact]
+    public async Task Cancel_ends_cancelled_discards_the_pending_decode_and_keeps_the_worker_for_the_next_session()
+    {
+        _worker.DecodeDelayMs = 400;
+        await using var h = await StartAsync();
+        var a = await h.BeginAsync();
+        Feed(h, Utterance());
+        await Wait.UntilAsync(() => _worker.Decoded.Count == 1, "decode started");
+        await h.CancelAsync(a);
+        await h.UntilEndAsync(a, 3000);
+        var end = End(h, a);
+        Assert.Equal("cancelled", (string?)end["status"]);
+        Assert.DoesNotContain(h.ForSession(a), e => (string?)e["type"] == "segment.raw"); // 遅れて返った結果は捨てる
+        await Task.Delay(600);
+        Assert.Equal("session.end", (string?)h.ForSession(a)[^1]["type"]); // 終端の後にイベントを出さない
+        var b = await h.BeginAsync();
+        Feed(h, Utterance());
+        await UntilRaw(h, b, 1);
+        await h.StopAsync(b);
+        await h.UntilEndAsync(b);
+        AssertContract(h, b);
+        Assert.Equal(1, _worker.LaunchCount); // 取消の後も同じワーカーを使える
+    }
+
+    [Fact]
+    public async Task A_lost_connection_releases_the_recording_without_further_events()
+    {
+        await using var h = await StartAsync();
+        var a = await h.BeginAsync();
+        Feed(h, Utterance());
+        await UntilRaw(h, a, 1);
+        h.Disconnect();
+        await h.Engine!.WaitAsync(TimeSpan.FromSeconds(5));
+        await Wait.UntilAsync(() => h.Rig.Coordinator.Snapshot.State == SessionState.Idle, "recording released");
+        Assert.Equal(1, h.ForSession(a).Count(e => (string?)e["type"] == "segment.raw"));
+    }
+
     // ── 開始前の判断 ──
 
     [Fact]
