@@ -46,6 +46,9 @@ public interface IContinuousRecognizer
     /// <summary>この認識器が直近に使用不能・障害へ至った理由コード（<see cref="RecoveryCodes"/>）。未記録なら null。診断・通知の理由に使う。</summary>
     string? LastFailureCode => null;
 
+    /// <summary>エンジンモードの録音で、診断ログの <c>session_id</c> に使う voice/1 の sessionId。録音の開始前に呼び出し側が設定し、認識器は録音中の診断をこの識別子で記録する（本文を含めない）。</summary>
+    string? SessionLogId { get => null; set { } }
+
     /// <summary>Hane 連携中でこの回だけ Whisper へ切り替えるときの理由コード。</summary>
     string HaneLinkedCode => RecoveryCodes.NemotronHaneLinked;
 

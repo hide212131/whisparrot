@@ -20,6 +20,13 @@ internal sealed class HaasProcessLauncher : IHaasLauncher
 {
     private static readonly string[] PassthroughEnv = ["SystemRoot", "windir", "TEMP", "TMP", "PATHEXT", "COMSPEC"];
 
+    /// <summary>ワーカー 1 個のコミット上限（設計 §8: 親子合算で 6 GiB 以下の予算。実測ピークは約 4.4 GiB）。到達はワーカー障害として扱う。</summary>
+    public const long CommitLimitBytes = 6L << 30;
+
+    /// <summary>診断・試験用の上書き（MiB）。正の整数のときだけ使う。</summary>
+    internal static long ResolveCommitLimit(string? env) =>
+        long.TryParse(env, out var mb) && mb is >= 256 and <= 1 << 20 ? mb << 20 : CommitLimitBytes;
+
     public INemotronProcess Launch(HaasRuntimeInfo runtime)
     {
         if (!Path.IsPathRooted(runtime.PythonExe) || !Path.IsPathRooted(runtime.WorkerScript)) throw new ArgumentException("ワーカーは絶対パスで指定します");
@@ -42,7 +49,8 @@ internal sealed class HaasProcessLauncher : IHaasLauncher
         foreach (var k in PassthroughEnv)
             if (Environment.GetEnvironmentVariable(k) is { } v) psi.Environment[k] = v;
         var p = Process.Start(psi) ?? throw new InvalidOperationException("Haas ワーカーを起動できません");
-        JobObject.Assign(p);
+        // 専用の Job Object（親が消えたら回収 ＋ コミット上限）。設定できなければ従来の共有 Job Object（回収のみ）へ。
+        if (!JobObject.AssignWithCommitLimit(p, ResolveCommitLimit(Environment.GetEnvironmentVariable("WHISPARROT_HAAS_COMMIT_MB")))) JobObject.Assign(p);
         return new NemotronProcessLauncher.RealProcess(p);
     }
 }

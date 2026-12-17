@@ -16,6 +16,45 @@ internal static class JobObject
         AssignProcessToJobObject(Handle.Value, p.Handle);
     }
 
+    /// <summary>
+    /// 専用の Job Object（KILL_ON_JOB_CLOSE ＋ プロセスごとのコミット上限）に入れる。上限を超えるメモリ確保は OS が失敗させる（ワーカーは例外または異常終了し、親はワーカー障害として扱う）。
+    /// 専用ハンドルは子の終了で閉じる（親が消えれば OS が閉じて子孫を回収する）。上限を設定できなかった場合は false（呼び出し側は共有の Job Object へ入れる）。
+    /// </summary>
+    public static bool AssignWithCommitLimit(Process p, long commitLimitBytes)
+    {
+        if (commitLimitBytes <= 0) return false;
+        var job = CreateJobObjectW(IntPtr.Zero, null);
+        if (job == IntPtr.Zero) return false;
+        var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        info.ProcessMemoryLimit = (UIntPtr)(ulong)commitLimitBytes;
+        var size = Marshal.SizeOf<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>();
+        var ptr = Marshal.AllocHGlobal(size);
+        try
+        {
+            Marshal.StructureToPtr(info, ptr, false);
+            if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, ptr, (uint)size) || !AssignProcessToJobObject(job, p.Handle))
+            {
+                CloseHandle(job);
+                return false;
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(ptr);
+        }
+        try
+        {
+            var closed = 0;
+            void CloseOnce() { if (Interlocked.Exchange(ref closed, 1) == 0) CloseHandle(job); }
+            p.EnableRaisingEvents = true;
+            p.Exited += (_, _) => CloseOnce();
+            if (p.HasExited) CloseOnce(); // Exited の登録前に終わっていた場合も閉じる
+        }
+        catch { /* 閉じ漏れてもプロセス終了で OS が回収する */ }
+        return true;
+    }
+
     private static IntPtr Create()
     {
         var job = CreateJobObjectW(IntPtr.Zero, null);
@@ -37,6 +76,7 @@ internal static class JobObject
     }
 
     private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
+    private const uint JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x100;
     private const int JobObjectExtendedLimitInformation = 9;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -79,4 +119,7 @@ internal static class JobObject
 
     [DllImport("kernel32.dll")]
     private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
 }

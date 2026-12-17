@@ -29,6 +29,7 @@ internal sealed class HaasWorkerClient : IAsyncDisposable
     private TaskCompletionSource? _inFlight;
     private Exception? _fault;
     private long _staleDropped;
+    private readonly TaskCompletionSource<Exception> _faulted = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private sealed class Pending(ushort segment, ulong recording, int samples)
     {
@@ -48,6 +49,9 @@ internal sealed class HaasWorkerClient : IAsyncDisposable
     public HaasReady Ready { get; }
     public uint Generation => _generation;
     public Exception? Fault => _fault;
+
+    /// <summary>障害（子の終了・不正応答・期限）になった時点で完了する。録音中に待機中の子が落ちたことを、次のデコードを待たずに知るために使う。</summary>
+    public Task<Exception> Faulted => _faulted.Task;
     public long StaleDropped => Interlocked.Read(ref _staleDropped);
 
     /// <summary>障害の理由コード（障害でなければ null）。</summary>
@@ -281,6 +285,7 @@ internal sealed class HaasWorkerClient : IAsyncDisposable
         Pending? p;
         lock (_gate) p = _pending;
         p?.Completion.TrySetException(ex);
+        _faulted.TrySetResult(ex); // 子の回収と待ちの失敗が済んでから知らせる（録音の障害化はその後）
     }
 
     private void ThrowIfFaulted()

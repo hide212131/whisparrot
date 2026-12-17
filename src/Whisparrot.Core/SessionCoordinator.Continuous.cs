@@ -483,7 +483,8 @@ public sealed partial class SessionCoordinator
         c.LiveNote = RecognitionNote.None;
         PublishLive(run);
         Notify(NoticeKind.Error, e.Message);
-        Log("recognizer", "failed", reason: e.Code);
+        // エンジンモードは、失敗した区間（次に確定するはずだった番号）を seq に残す。準備の失敗は区間がまだ無いので付けない。
+        Log("recognizer", "failed", reason: e.Code, seq: run.Sink is not null && c.Began ? run.LastSeq + 1 : null);
         if (run.Sink is not null)
         {
             // エンジンモード: 発話途中の PCM を別の認識器へ再送せず、セッション内の再開もしない。送出済みの原文は再送せず、失敗で終える。
@@ -517,7 +518,7 @@ public sealed partial class SessionCoordinator
         if (run.Cont is not { } c || run.FlushDeadlineTs != 0) return;
         bool cold;
         lock (c.Gate) cold = !c.Began || c.Note != RecognitionNote.None;
-        var budget = cold ? run.Limits.ContinuousColdDrain : run.Limits.Flush;
+        var budget = cold ? (run.Sink is not null ? TimeSpan.FromTicks(Math.Min(run.Limits.ContinuousColdDrain.Ticks, run.Limits.EngineColdDrain.Ticks)) : run.Limits.ContinuousColdDrain) : run.Limits.Flush;
         run.FlushDeadlineTs = Now() + Ticks(budget);
         run.SendDeadlineTs = run.FlushDeadlineTs + Ticks(run.Limits.SendWindow);
         Log("recognizer", cold ? "drain_cold" : "drain", budgetMs: (long)budget.TotalMilliseconds);

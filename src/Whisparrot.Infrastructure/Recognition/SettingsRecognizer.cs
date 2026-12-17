@@ -30,7 +30,7 @@ public sealed class SettingsRecognizer(
         if (recognition.Engine == RecognitionEngine.Local)
         {
             if (allowContinuous && recognition.LocalEngine == LocalEngine.Nemotron && continuous is not null) return PrepareContinuous(continuous);
-            // Haas は単体モードの通常録音だけに使う。haas を渡さない呼び出し側（エンジンモード）では、選択中でも Whisper のまま（別フェーズ）。
+            // Haas は単体モードの通常録音とエンジンモード（voice/1）で使う。haas を渡さない呼び出し側（ファイル入力など）では、選択中でも Whisper のまま。
             if (allowContinuous && recognition.LocalEngine == LocalEngine.Haas && haas is not null) return PrepareContinuous(haas);
             return new FixedRecognitionSource(local).Prepare();
         }

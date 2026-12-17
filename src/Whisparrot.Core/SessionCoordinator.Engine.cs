@@ -67,6 +67,7 @@ public sealed partial class SessionCoordinator
 
         var polish = PreparePolish();
         System.Threading.Channels.ChannelReader<PcmFrame> reader;
+        if (recognize.Continuous is { } logged) logged.SessionLogId = logId; // 認識器の診断も voice/1 の sessionId で記録する
         _sessionId++;
         try
         {
@@ -257,7 +258,9 @@ public sealed partial class SessionCoordinator
 
     private void TryFinishEngine(StreamRun run)
     {
-        if (!run.IntakeEnded || run.Segs.Count > 0 || run.NextSeq <= run.LastSeq) return;
+        // 回収期限で未確定の音声を打ち切った録音は、認識器の回収（abort の猶予）を待たずに終端する。確定済みの区間はすべて送り終えている。
+        var cut = run.Cont is { DrainIncomplete: true };
+        if (!(run.IntakeEnded || cut) || run.Segs.Count > 0 || run.NextSeq <= run.LastSeq) return;
         _stream = null;
         try { run.Cts.Cancel(); } catch (ObjectDisposedException) { }
         ClearLive();

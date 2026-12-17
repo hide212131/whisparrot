@@ -63,6 +63,7 @@ public static class RecoveryCodes
     public const string HaasProtocolError = "haas_protocol_error";
     public const string HaasQueueFull = "haas_queue_full";
     public const string HaasHaneLinked = "haas_hane_linked";
+    public const string HaasMemoryInsufficient = "haas_memory_insufficient";
     public const string RecognitionBehind = "recognition_behind";
     public const string AudioLost = "audio_lost";
 
@@ -98,7 +99,7 @@ public static class RecoveryCodes
         HaneRejected, HaneUnconfirmed, PolishNotApplied, AutoStopped,
         NemotronModelMissing, NemotronModelInvalid, NemotronModelDownloading, NemotronWorkerMissing, NemotronWorkerFailed, NemotronHaneLinked,
         HaasRuntimeMissing, HaasRuntimeInvalid, HaasRuntimeExtractFailed, HaasModelMissing, HaasModelInvalid, HaasModelDownloading,
-        HaasWorkerStartFailed, HaasNotReady, HaasDecodeTimeout, HaasDecodeFailed, HaasWorkerExit, HaasProtocolError, HaasQueueFull, HaasHaneLinked,
+        HaasWorkerStartFailed, HaasNotReady, HaasDecodeTimeout, HaasDecodeFailed, HaasWorkerExit, HaasProtocolError, HaasQueueFull, HaasHaneLinked, HaasMemoryInsufficient,
         RecognitionBehind, AudioLost,
         EngineBusy, RecognitionUnavailable, RecognitionQueueDeadline, RecognitionRunDeadline, PolishQueueDeadline, PolishRunDeadline, DrainDeadline,
         PolishCutoff, RawTooLarge, PolishTooLarge, SegmentLimit, HelloRejected, HelloTimeout, ServerMismatch, ConnectFailed, ProtocolRejected,
@@ -154,6 +155,7 @@ public static class RecoveryCodes
         HaasProtocolError => "Haas の認識ワーカーが不正な応答を返しました",
         HaasQueueFull => "Haas の認識待ちが上限に達しました",
         HaasHaneLinked => "Hane 連携中は Haas を使えません",
+        HaasMemoryInsufficient => "Haas を準備するための空きメモリが足りません",
         RecognitionBehind => "認識が遅れています",
         AudioLost => "音声が欠けました",
         null => "",

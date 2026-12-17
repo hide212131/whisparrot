@@ -40,6 +40,7 @@ public sealed class HaasEngine : IContinuousRecognizer, IDisposable
     private readonly Func<double, TimeSpan> _decodeTimeout;
     private readonly TimeSpan _queueLimit;
     private readonly int _maxRetained;
+    private readonly Func<HaasMemorySnapshot?> _memory;
     private readonly CancellationTokenSource _cts = new();
     private readonly object _gate = new();
     private readonly string _logId = Guid.NewGuid().ToString("N");
@@ -59,8 +60,9 @@ public sealed class HaasEngine : IContinuousRecognizer, IDisposable
 
     internal HaasEngine(IHaasRuntime runtime, string modelPath, IHaasLauncher launcher, Func<bool>? modelDownloading = null,
         Func<string, CancellationToken, Task<HaasModelStatus>>? verify = null, TimeSpan? startTimeout = null, long? modelSize = null, int? threads = null,
-        Func<double, TimeSpan>? decodeTimeout = null, TimeSpan? queueLimit = null, int? maxRetainedSamples = null)
+        Func<double, TimeSpan>? decodeTimeout = null, TimeSpan? queueLimit = null, int? maxRetainedSamples = null, Func<HaasMemorySnapshot?>? memory = null)
     {
+        _memory = memory ?? (() => null); // 試験の既定は確認なし。製品（Create）だけ実際の空きを見る
         _decodeTimeout = decodeTimeout ?? DefaultDecodeTimeout;
         _queueLimit = queueLimit ?? QueueToDoneLimit;
         _maxRetained = maxRetainedSamples ?? MaxRetainedSamples;
@@ -76,7 +78,7 @@ public sealed class HaasEngine : IContinuousRecognizer, IDisposable
 
     /// <summary>実プロセスで起動する。</summary>
     public static HaasEngine Create(IHaasRuntime runtime, string modelPath, Func<bool>? modelDownloading = null) =>
-        new(runtime, modelPath, new HaasProcessLauncher(), modelDownloading);
+        new(runtime, modelPath, new HaasProcessLauncher(), modelDownloading, memory: HaasMemory.Query);
 
     /// <summary>個別デコードの実行監視（設計 §3）: <c>max(3 秒, 音声秒数 × 0.5 + 2 秒)</c>。</summary>
     internal static TimeSpan DefaultDecodeTimeout(double audioSeconds) => TimeSpan.FromSeconds(Math.Max(3.0, audioSeconds * 0.5 + 2.0));
@@ -94,6 +96,9 @@ public sealed class HaasEngine : IContinuousRecognizer, IDisposable
     public string HaneLinkedCode => RecoveryCodes.HaasHaneLinked;
     public string FailedCode => RecoveryCodes.HaasWorkerExit;
     public string? LastFailureCode { get { lock (_gate) return _failureCode; } }
+
+    /// <summary>エンジンモードの録音の sessionId（voice/1）。録音開始前に設定され、その録音の診断（区間番号つき）をこの識別子で記録する。</summary>
+    public string? SessionLogId { get; set; }
 
     /// <summary>診断ログ（本文・パスを含まない固定コードだけ）。</summary>
     public IDiagnosticLog Diagnostics { get; set; } = NullDiagnosticLog.Instance;
@@ -119,6 +124,9 @@ public sealed class HaasEngine : IContinuousRecognizer, IDisposable
             lock (_gate)
             {
                 if (_unusableReason is { } why) return Unusable(why, _failureCode ?? RecoveryCodes.HaasWorkerExit);
+                // 起動前の空きメモリ確認（設計 §8）。準備中・準備済みのワーカーがあれば確認済みとして見ない。
+                if (_client is null && _prep is not { IsCompleted: false } && !HaasMemory.IsSufficient(_memory()))
+                    return Unusable(MemoryText, RecoveryCodes.HaasMemoryInsufficient);
                 return _client is { Fault: null } && _prep is { IsCompletedSuccessfully: true }
                     ? new ContinuousStatus(ContinuousState.Ready)
                     : new ContinuousStatus(ContinuousState.Preparing);
@@ -230,6 +238,8 @@ public sealed class HaasEngine : IContinuousRecognizer, IDisposable
         }
     }
 
+    private const string MemoryText = "Haas を準備するための空きメモリが足りません。他のアプリを閉じてから、もう一度お試しください";
+
     private static string UnusableText(string code) => RecoveryCodes.Describe(code) + "。設定・診断を確認してください";
 
     private async Task PrepareCoreAsync()
@@ -267,7 +277,10 @@ public sealed class HaasEngine : IContinuousRecognizer, IDisposable
                 throw new HaasPrepareException(ex.Code, restart: false);
             }
 
-            // 3. 起動 → hello → init → ready（import・モデルロード・ウォームアップ）
+            // 3. 起動前に空きメモリを確認する（子のコミット上限は起動時の Job Object が担う）
+            if (!HaasMemory.IsSufficient(_memory())) throw new HaasPrepareException(RecoveryCodes.HaasMemoryInsufficient, restart: false);
+
+            // 4. 起動 → hello → init → ready（import・モデルロード・ウォームアップ）
             uint gen;
             lock (_gate) gen = ++_generation;
             var init = new HaasInit(_modelPath, "fp32", _threads);
@@ -308,6 +321,18 @@ public sealed class HaasEngine : IContinuousRecognizer, IDisposable
     {
         HaasWorkerClient? dead;
         var again = false;
+        if (code == RecoveryCodes.HaasMemoryInsufficient)
+        {
+            // 空きメモリ不足は一時的。失敗として数えず使用不能も固定しない（録音開始の判断で空きを見直し、足りていれば次から準備できる）。
+            lock (_gate)
+            {
+                if (_disposed) return;
+                _failureCode = code;
+                _prep = null;
+            }
+            Log("prepare_deferred", code);
+            return;
+        }
         lock (_gate)
         {
             if (_disposed) return;
@@ -353,7 +378,7 @@ public sealed class HaasEngine : IContinuousRecognizer, IDisposable
         lock (_gate)
         {
             client = _client ?? throw new RecognitionException("Haas の認識ワーカーを使えません");
-            var session = new Session(this, client, ++_recordings);
+            var session = new Session(this, client, ++_recordings, SessionLogId);
             _current = session;
             return session;
         }
@@ -374,12 +399,12 @@ public sealed class HaasEngine : IContinuousRecognizer, IDisposable
         if (release) ReleaseWhenIdle();
     }
 
-    private void Log(string outcome, string? reason = null, long? stageMs = null, int? seq = null, int? attempt = null, int? queueDepth = null, int? osError = null)
+    private void Log(string outcome, string? reason = null, long? stageMs = null, int? seq = null, int? attempt = null, int? queueDepth = null, int? osError = null, string? sessionId = null)
     {
         try
         {
             var ms = (long)((Stopwatch.GetTimestamp() - _startTs) * 1000.0 / Stopwatch.Frequency);
-            Diagnostics.Write(new DiagnosticEntry(LogComponent, _logId, ms, "haas", outcome, reason, seq, attempt, Route: "haas", StageMs: stageMs, QueueDepth: queueDepth, OsError: osError));
+            Diagnostics.Write(new DiagnosticEntry(LogComponent, sessionId ?? _logId, ms, "haas", outcome, reason, seq, attempt, Route: "haas", StageMs: stageMs, QueueDepth: queueDepth, OsError: osError));
         }
         catch { /* 診断の失敗で認識を止めない */ }
     }
@@ -429,12 +454,23 @@ public sealed class HaasEngine : IContinuousRecognizer, IDisposable
         private volatile bool _cancelled;
         private int _ended;
 
-        public Session(HaasEngine engine, HaasWorkerClient client, ulong recordingId)
+        private readonly string? _logId;
+
+        public Session(HaasEngine engine, HaasWorkerClient client, ulong recordingId, string? logId)
         {
             _engine = engine;
             _client = client;
             _recordingId = recordingId;
+            _logId = logId;
             _loop = Task.Run(DecodeLoopAsync);
+            // 録音中に子が（外部からの終了を含めて）落ちたら、次のデコードや送信を待たずに録音の障害にする。
+            _ = _client.Faulted.ContinueWith(t =>
+            {
+                if (Volatile.Read(ref _ended) != 0 || _cancelled) return;
+                var code = _client.FaultCode ?? RecoveryCodes.HaasWorkerExit;
+                _engine.Log("worker_fault", code, osError: _client.ExitCode, sessionId: _logId);
+                Fail(code, new RecognitionFaultException("Haas の認識ワーカーが終了しました", t.Result));
+            }, TaskContinuationOptions.OnlyOnRanToCompletion);
         }
 
         public Task Done => _done.Task;
@@ -493,7 +529,7 @@ public sealed class HaasEngine : IContinuousRecognizer, IDisposable
             var no = (ushort)Math.Min(++_segmentCount, ushort.MaxValue);
             _queuedSamples += seg.Samples.Length;
             _jobs.Writer.TryWrite(new Job(no, seg, Stopwatch.GetTimestamp()));
-            _engine.Log("segment_queued", seq: no, queueDepth: (int)Math.Min(int.MaxValue, _jobs.Reader.Count));
+            _engine.Log("segment_queued", seq: no, queueDepth: (int)Math.Min(int.MaxValue, _jobs.Reader.Count), sessionId: _logId);
         }
 
         private async Task DecodeLoopAsync()
@@ -516,14 +552,14 @@ public sealed class HaasEngine : IContinuousRecognizer, IDisposable
                         var elapsed = sw.ElapsedMilliseconds;
                         Release(job);
                         if (_cancelled) continue; // 取消済み。結果は捨てる
-                        _engine.Log("segment_decoded", seq: job.Segment, stageMs: elapsed, queueDepth: _jobs.Reader.Count);
+                        _engine.Log("segment_decoded", seq: job.Segment, stageMs: elapsed, queueDepth: _jobs.Reader.Count, sessionId: _logId);
                         _events.Writer.TryWrite(new ContinuousFinal(r.Text, seg.EndSample, seg.Forced));
                     }
                     catch (HaasWorkerException ex)
                     {
                         Release(job);
                         if (_cancelled) continue;
-                        _engine.Log("segment_failed", ex.Code, seq: job.Segment, osError: _client.ExitCode);
+                        _engine.Log("segment_failed", ex.Code, seq: job.Segment, osError: _client.ExitCode, sessionId: _logId);
                         Fail(ex.Code, new RecognitionFaultException("Haas の認識に失敗しました", ex));
                     }
                 }
