@@ -71,7 +71,7 @@ internal sealed class ThirdPartyNoticesWindow : Window
             _body.Text = ex is HaasRuntimeException hr ? $"ライセンス文書を読めません（{hr.Code}）。" : "ライセンス文書を読めません。";
         }
 
-        _list.SelectionChanged += (_, _) => Show();
+        _list.SelectionChanged += (_, _) => ShowSelected();
         _openExternal.Click += (_, _) => OpenExternal();
         // 既定の選択: 構成部品の出自一覧（無ければ先頭）。
         var index = _docs.ToList().FindIndex(d => d.Path.EndsWith("THIRD-PARTY-INDEX.md", StringComparison.Ordinal));
@@ -80,7 +80,7 @@ internal sealed class ThirdPartyNoticesWindow : Window
 
     private HaasNoticeDocument? Selected => _list.SelectedIndex is >= 0 and var i && i < _docs.Count ? _docs[i] : null;
 
-    private void Show()
+    private void ShowSelected()
     {
         _openExternal.IsEnabled = false;
         if (Selected is not { } d) return;
