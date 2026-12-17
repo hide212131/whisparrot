@@ -281,11 +281,11 @@ internal sealed class HaasWorkerClient : IAsyncDisposable
     internal void FaultCore(Exception ex)
     {
         if (Interlocked.CompareExchange(ref _fault, ex, null) is not null) return;
-        _faulted.TrySetResult(ex);
         _proc.Kill();
         Pending? p;
         lock (_gate) p = _pending;
         p?.Completion.TrySetException(ex);
+        _faulted.TrySetResult(ex); // 子の回収と待ちの失敗が済んでから知らせる（録音の障害化はその後）
     }
 
     private void ThrowIfFaulted()
