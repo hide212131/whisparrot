@@ -176,26 +176,24 @@ def build(rid, out, cache, pyc_python):
         if name in NOT_SHIPPED:
             continue
         files = list(read_zip_files(fetch(a, cache)))
-        add_lic(name, a["version"], [(n.split("/", 1)[1] if "/" in n else n, d) for n, d in license_files(files) if ".dist-info/" in n or n.startswith(("licensing/", "_soundfile_data/"))])
-        # soundfile の COPYING（libsndfile）は _soundfile_data に同居
+        add_lic(name, a["version"], [(n.split("/", 1)[1] if "/" in n else n, d) for n, d in license_files(files) if ".dist-info/" in n or n.startswith("licensing/")])
         for n, d in files:
             if ".dist-info/" in n:
                 continue  # METADATA 等は同梱せず、ライセンスだけ licenses/ に集約
             if wheel_drop(name, n):
                 continue
-            if n.startswith("_soundfile_data/COPYING") or n == "licensing/license_notes.md":
-                continue  # licenses/ へ移すので site-packages には置かない（soundfile は実行時に参照しない）
             st.put("Lib/site-packages/" + n, d, name)
         shipped.append(name)
         components.append({"name": name, "version": a["version"], "source": a["filename"], "sha256": a["sha256"]})
-    # soundfile の第三者ライセンス（libsndfile の COPYING と license_notes）
-    sf = arts["soundfile"]
-    sf_files = list(read_zip_files(fetch(sf, cache)))
-    add_lic("soundfile-libsndfile", sf["version"], [(n.split("/")[-1], d) for n, d in sf_files if n.startswith("_soundfile_data/COPYING") or n == "licensing/license_notes.md"])
-
     # --- wheel に全文が無い部品のライセンス
     spl = arts["sentencepiece-license"]
     add_lic("sentencepiece", spl["version"], [("LICENSE", fetch(spl, cache).read_bytes())])
+    if "armpl-eula" in arts:
+        # ARM64 の torch が同梱する armpl_lp64.dll（Arm Performance Libraries）の EULA 全文（Arm 公式の取得物。ロックでサイズ・SHA-256 を固定）。
+        # EULA §2.1(a) 利用者が同条件に拘束されること・§2.1(d)/§2.3 著作権表示と EULA の保持のため、資産に同梱する。
+        ae = arts["armpl-eula"]
+        add_lic("armpl", ae["version"], [(ae["filename"], fetch(ae, cache).read_bytes())])
+        components.append({"name": "armpl-eula", "version": ae["version"], "source": ae["url"], "sha256": ae["sha256"]})
 
     # --- VC++ 再頒布可能 DLL
     vc = arts["vc-redist"]
@@ -251,6 +249,10 @@ def build(rid, out, cache, pyc_python):
             st.put("app/" + u["filename"], data, "haas-upstream")
         components.append({"name": u["name"], "version": u["version"], "source": u["url"], "sha256": u["sha256"]})
     st.put("app/haas_worker.py", (HERE / "worker" / "haas_worker.py").read_bytes(), "haas-adapter")
+    # soundfile 互換の最小モジュール（libsndfile を同梱しないための置換。冒頭コメント参照）。本物の SoundFile ホイールは資産に無い。
+    sfc = (HERE / "worker" / "soundfile.py").read_bytes()
+    st.put("app/soundfile.py", sfc, "haas-adapter")
+    components.append({"name": "soundfile-compat", "version": "haas-compat (自作・LGPL コードなし)", "source": "tools/haas-phase0/worker/soundfile.py", "sha256": sha256_bytes(sfc)})
 
     # --- ライセンス文書の集約
     for base, items in sorted(lic_collect.items()):

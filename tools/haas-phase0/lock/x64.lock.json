@@ -78,16 +78,6 @@
       "index": "pypi.org"
     },
     {
-      "name": "soundfile",
-      "version": "0.14.0",
-      "kind": "wheel",
-      "filename": "soundfile-0.14.0-py2.py3-none-win_amd64.whl",
-      "url": "https://files.pythonhosted.org/packages/ed/97/b39c18ac1df45e755ca22b8b00e872929da5d107998a207a5e4ac831bfda/soundfile-0.14.0-py2.py3-none-win_amd64.whl",
-      "bytes": 1021480,
-      "sha256": "299491d3499460fb1b74bb4bd78b57ffc2d243a5fafa7b6ec1b264875c78453e",
-      "index": "pypi.org"
-    },
-    {
       "name": "cffi",
       "version": "2.1.1",
       "kind": "wheel",

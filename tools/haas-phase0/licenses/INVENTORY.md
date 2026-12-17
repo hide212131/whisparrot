@@ -11,16 +11,13 @@
 | PyTorch（CPU） | 2.15.0+cpu | BSD-3-Clause（第三者部分は Apache-2.0、MIT、BSD、BSL-1.0、ISC、Zlib） | 著作権表示・条件・免責の保持 | `licenses/torch-2.15.0+cpu/licenses/**`（LICENSE と third_party 61 件） | OK |
 | libuv（torch/lib/uv.dll） | torch 同梱 | MIT | 表示の保持 | torch の third_party/…/libuv/LICENSE | OK |
 | LLVM OpenMP（x64: libiomp5md.dll） | torch 同梱 | Apache-2.0 WITH LLVM-exception | 表示の保持 | torch の third_party/llvm-openmp/LICENSE.txt | OK |
-| **Arm Performance Libraries（ARM64: torch/lib/armpl_lp64.dll）** | torch 同梱（バイナリに "Copyright ARM,NAG 2024"） | Arm 独自 EULA（標準版は無償） | **未確認**。torch の wheel に Arm のライセンス文書が含まれない。再配布条項は EULA 次第 | なし（wheel に無い） | **要確認（ARM64 のブロッカー候補）** |
+| Arm Performance Libraries（ARM64: torch/lib/armpl_lp64.dll） | torch 同梱（バイナリに "Copyright ARM,NAG 2024"） | Arm 独自 EULA（Arm Performance Libraries EULA v23.10、無償再配布物向け Simplified EULA と同文） | **再配布可（条件付き）**。§1.1(c)(ii): 実質的な追加機能を持つ自ソフトウェアの一部として、オブジェクトコード形式のみ、顧客による再配布を含めて可。§2.1: (a) 流通先が EULA に拘束されるよう確保、(b) Arm の名称・ロゴ・商標を宣伝に使う場合は書面許可、(c) Arm を代表する表明・保証をしない、(d) 著作権表示を保持。§2.3: 著作権表示・EULA の除去禁止。§2.2: リバースエンジニアリング・改変の禁止 | `licenses/armpl-23.10/Arm-Performance-Libraries-EULA-23.10.pdf`（Arm 公式の PDF 全文。ARM64 資産のみ） | **OK（条件付き）** |
 | NumPy | 2.5.5 | BSD-3-Clause 他（0BSD、MIT、Zlib、CC0-1.0） | 表示の保持 | `licenses/numpy-2.5.5/**`（17 件） | OK |
 | OpenBLAS / LAPACK（numpy.libs の scipy_openblas DLL） | numpy 同梱 | BSD-3-Clause、BSD-3-Clause-Open-MPI | 表示の保持 | numpy の LICENSE.txt 内 | OK |
 | GCC ランタイム（同 DLL に静的リンク） | numpy 同梱 | GPL-3.0-or-later WITH GCC-exception-3.1 | ランタイム例外により非 GPL 部分に影響せず。表示の保持 | numpy の LICENSE.txt 内 | OK（例外の適用を前提） |
 | safetensors | 0.8.0 | Apache-2.0 | ライセンス全文の保持 | `licenses/safetensors-0.8.0/LICENSE` | OK |
-| SentencePiece | 0.2.3 | Apache-2.0 | 全文の保持 | wheel の METADATA は License-Expression のみで LICENSE ファイルを含まない。**全文を上流から追加取得して同梱する必要あり** | **要対応（文書の追加）** |
-| SoundFile | 0.14.0 | BSD-3-Clause | 表示の保持 | `licenses/soundfile-0.14.0/` | OK |
-| libsndfile（_soundfile_data/libsndfile_*.dll） | SoundFile 同梱 | **LGPL-2.1** | 下記参照 | `licenses/soundfile-libsndfile-0.14.0/COPYING`・`license_notes.md` | **要確認（LGPL 条件）** |
-| 〃 内包: libFLAC / libogg / libopus / libvorbis | | BSD-3-Clause | 表示の保持 | license_notes.md | OK |
-| 〃 内包: libmp3lame / libmpg123 | | **LGPL-2+ / LGPL-2.1** | 同上 | license_notes.md | **要確認** |
+| SentencePiece | 0.2.3 | Apache-2.0 | 全文の保持 | wheel は LICENSE を含まないため上流（タグ v0.2.3）から取得して同梱（ロックで固定） | OK |
+| SoundFile / libsndfile（LGPL-2.1。libFLAC・libogg・libopus・libvorbis・libmp3lame・libmpg123 を内包） | （0.14.0 を従前の構成で使用） | — | **置換により排除済み**。資産に SoundFile ホイールも libsndfile 系 DLL も含めない。代わりに自作の最小互換モジュール `app/soundfile.py`（純 Python + NumPy、LGPL コードなし、`worker/soundfile.py`）を置く | なし（互換モジュール冒頭に LGPL ライブラリではない旨と対応範囲を記載） | **OK（排除済み）** |
 | cffi（+ libffi） | 2.1.1 | MIT-0（libffi は MIT） | 条件なし／表示 | `licenses/cffi-2.1.1/LICENSE` | OK |
 | typing_extensions | 4.16.0 | PSF-2.0 | 表示の保持 | `licenses/typing_extensions-4.16.0/` | OK |
 | VC++ ランタイム（msvcp140、vcomp140、vcruntime140_threads、vcruntime140、vcruntime140_1 ほか） | VC_redist 14.x（取得日の最新） | Microsoft ソフトウェア ライセンス条項（再頒布可能パッケージ） | Visual Studio の再頒布可能コード条項の範囲（アプリ同梱で可、単独再配布や改変は不可） | `licenses/vc-redist-14/EULA-en.rtf`（インストーラー同梱の条項） | 要確認（条項の適用範囲を法務で確認） |
@@ -30,16 +27,23 @@
 
 ## 要確認事項の詳細
 
-1. **Arm Performance Libraries（ARM64 のみ）**: PyTorch 公式 wheel が同梱しているが、wheel にライセンス文書が無く、Arm の
-   EULA の再配布条項を取得できなかった（無償で入手できることは確認、再配布権は未確認）。PyTorch 公式配布の構成部品であることは
-   根拠にならないため、ARM64 の出荷前に EULA 全文の取得と再配布可否の確認が必要。**再配布できないと確定した場合の代替**
-   （ARM64 の torch を ArmPL 非依存のビルドに替える、または (d) 方式で利用者が公式 wheel を取得）は未検証。この判断は黙って置換せず報告に残す。
-2. **libsndfile（LGPL-2.1、libmp3lame・libmpg123 を内包）**: 動的リンク（別 DLL）なのでアプリ本体への波及は避けられるが、
-   (a) LGPL 全文・著作権表示・ソース入手先の提示（COPYING・license_notes.md は同梱済み、設定画面から参照できる通知への組み込みは未実装）、
-   (b) 利用者がライブラリを差し替えられること（起動前の全ファイル照合はこの差し替えを拒否するため、LGPL §6 の趣旨と衝突し得る）。
-   Haas の製品経路は音声ファイルを読まないが、上流 `haas.py` が起動時に `import soundfile` する（ライブラリは dlopen される）。
-   選択肢: 条件を満たして同梱を続ける／`soundfile` を最小の互換モジュールに置き換える（先行スパイクで実績あり。設計の「SoundFile を初期構成に含める」を変更する判断）。
-   フェーズ0では前者の構成で成立を確認し、置き換えは行っていない。
-3. **SentencePiece の LICENSE 全文**: wheel に含まれない。組み立て時に上流（Apache-2.0）から取得してロックに加える作業が残っている。
+1. **Arm Performance Libraries（ARM64 のみ）— 確定（条件付きで再配布可）**: PyTorch 公式 wheel が同梱する `armpl_lp64.dll` は Arm の EULA の対象。
+   原典（Arm 公式、第三者ミラーは不使用）:
+   - Arm Performance Libraries EULA v23.10（Document ID 109686_23.10_en、28 ページ）: https://documentation-service.arm.com/static/665ef1a9b726882bc0c930b0
+     取得物 209,475 バイト、SHA-256 `9876ee4e9c987163069e388ccda9735bdf41294a96a8f4138eff091848338178`（`lock/arm64.lock.json` の `armpl-eula`、資産に同梱）
+   - 無償再配布物向け Simplified EULA（本文を確認し §1.1(c)(ii)・§2.1・§2.3 が上記 PDF と同文）: https://developer.arm.com/GetEula?Id=7af4b10f-2d30-45c6-a97b-048c222ec0ef
+   遵守事項:
+   - EULA 全文を ARM64 資産の `licenses/armpl-23.10/` に同梱する（実装済み。`assemble.py` が取得物をロックのバイト数・SHA-256 と照合して格納）
+   - 著作権表示を保持する（DLL は無改変で同梱。§2.1(d)・§2.3）
+   - Arm の名称・ロゴ・商標を宣伝・マーケティングに使わない（使う場合は Arm の書面許可）。Arm を代表する表明・保証をしない
+   - **利用者が同梱 EULA の条件に拘束されること（§2.1(a)）を、アプリ側の第三者通知に載せる**（フェーズ3で実施。フェーズ0では未実装）
+   - 自ソフトウェアが「実質的な追加機能」を持つこと（Whisparrot は文字起こしアプリで満たす）、オブジェクトコードのみの再配布であること、DLL の改変・リバースエンジニアリングをしないこと（§2.2）
+   なお、この EULA の対象に torch 同梱の `armpl_lp64.dll` が含まれるかは、DLL 内の著作権表示（"Copyright ARM,NAG 2024"）と配布形態からの判断で、PyTorch 側の文書による明示は無い。
+2. **libsndfile（LGPL-2.1）— 排除済み**: 上流 `haas.py` の soundfile 利用は `load_audio()` 内の `sf.read(src, dtype="float32", always_2d=True)` の 1 か所のみで、
+   製品のワーカー経路では PCM を IPC で受け `transcribe()` を直接呼ぶため `load_audio()` は通らない。SoundFile ホイールと libsndfile 一式
+   （libmp3lame・libmpg123・FLAC 等を含む）を資産から除き、`import soundfile` が成立し WAV を読める最小の互換モジュールに置換した（`worker/soundfile.py`。
+   WAV の PCM 16/24/32bit と float32/64、`read` の dtype・always_2d・frames/start/stop のみ。非対応形式は例外）。LGPL の再配布条件（ソース提示・差し替え可能性）は発生しない。
+   `cffi`（SoundFile の依存として入っていた）は資産に残っている。soundfile 以外の用途が無いため除去は可能だが、今回の確定範囲外として据え置いた。
+3. **SentencePiece の LICENSE 全文**: wheel に含まれないため、上流（Apache-2.0、タグ v0.2.3）から取得してロックに加え、資産に同梱済み（解決済み）。
 4. **VC++ ランタイム**: 再頒布の根拠は Microsoft の再頒布可能パッケージの条項。同梱するのは REDIST で再頒布可とされる DLL（msvcp140、vcomp140、vcruntime140*）のみ。
    CPython 公式の組み込み版も vcruntime140 を同梱しているが、条項の適用は法務確認を要する。

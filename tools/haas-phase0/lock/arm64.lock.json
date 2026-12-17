@@ -48,6 +48,16 @@
       "index": "github.com/google/sentencepiece (tag v0.2.3)"
     },
     {
+      "name": "armpl-eula",
+      "version": "23.10",
+      "kind": "license-file",
+      "filename": "Arm-Performance-Libraries-EULA-23.10.pdf",
+      "url": "https://documentation-service.arm.com/static/665ef1a9b726882bc0c930b0",
+      "bytes": 209475,
+      "sha256": "9876ee4e9c987163069e388ccda9735bdf41294a96a8f4138eff091848338178",
+      "index": "documentation-service.arm.com (Arm Performance Libraries EULA 23.10)"
+    },
+    {
       "name": "numpy",
       "version": "2.5.5",
       "kind": "wheel",
@@ -75,16 +85,6 @@
       "url": "https://files.pythonhosted.org/packages/00/18/12f01c575ea8afaa459959b9f71175c2caa9268639defe367db6d66a89bf/sentencepiece-0.2.3-cp313-cp313-win_arm64.whl",
       "bytes": 1860989,
       "sha256": "01e62cf99d3af7950cff04986c7e58dd4cd376fcf2367cd1c5314182d5f4adc5",
-      "index": "pypi.org"
-    },
-    {
-      "name": "soundfile",
-      "version": "0.14.0",
-      "kind": "wheel",
-      "filename": "soundfile-0.14.0-py2.py3-none-win_arm64.whl",
-      "url": "https://files.pythonhosted.org/packages/f4/83/55c65e61cf457805ce2ec157c1c6ae17715d0851aa2374422de0538838ca/soundfile-0.14.0-py2.py3-none-win_arm64.whl",
-      "bytes": 888858,
-      "sha256": "e090704718e124e7c844695236f1fce8d18a5e761eaf7c82dfcd124620805f98",
       "index": "pypi.org"
     },
     {

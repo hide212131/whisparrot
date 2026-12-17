@@ -1,0 +1,52 @@
+{
+  "rid": "arm64",
+  "threads": 2,
+  "runs": 6,
+  "python": "3.13.17",
+  "platform": "win32",
+  "cold": {
+    "extract": {
+      "archiveHashMs": 318,
+      "extractMs": 6209,
+      "verifyMs": 15246,
+      "totalMs": 21788
+    },
+    "cacheVerifyMs": 2551,
+    "spawnToHelloMs": 126,
+    "initToReadyMs": 6280,
+    "spawnToReadyMs": 6407
+  },
+  "segments": {},
+  "ready": {
+    "importMs": 1394,
+    "loadMs": 2468,
+    "peakAfterLoad": {
+      "peakWs": 2891128832,
+      "peakCommit": 4609564672,
+      "ws": 2716692480,
+      "commit": 4434604032
+    },
+    "warmupMs": 2412,
+    "threads": 2,
+    "torch": "2.15.0+cpu",
+    "dtype": "float32",
+    "python": "3.13.17",
+    "startToInitMs": 0,
+    "totalInitMs": 6280,
+    "peakWs": 2891128832,
+    "peakCommit": 4609564672,
+    "ws": 2724851712,
+    "commit": 4424626176
+  },
+  "hello": {
+    "protocol": 1,
+    "worker": "haas-phase0-1"
+  },
+  "workerExit": 0,
+  "childMemoryFromParent": {
+    "peakWs": 2891128832,
+    "peakCommit": 4609564672,
+    "ws": 2724851712,
+    "commit": 4424626176
+  }
+}

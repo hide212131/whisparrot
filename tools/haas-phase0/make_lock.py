@@ -27,7 +27,6 @@ PINS = {
     "numpy": "2.5.5",
     "safetensors": "0.8.0",
     "sentencepiece": "0.2.3",
-    "soundfile": "0.14.0",
     "cffi": "2.1.1",
     "pycparser": "3.12",
     "typing_extensions": "4.16.0",
@@ -117,12 +116,23 @@ def vc_redist(arch):
             "filename": f"vc_redist.{arch}.exe", "url": final, "bytes": n, "sha256": sha, "index": "download.visualstudio.microsoft.com"}
 
 
-def extras():
-    """wheel にライセンス全文が含まれない部品の全文（版の git タグ固定）。"""
+ARMPL_EULA_URL = "https://documentation-service.arm.com/static/665ef1a9b726882bc0c930b0"
+
+
+def extras(rid):
+    """wheel にライセンス全文が含まれない部品の全文（版の git タグ固定）。ARM64 は torch 同梱の ArmPL の EULA も加える。"""
     url = f"https://raw.githubusercontent.com/google/sentencepiece/v{PINS['sentencepiece']}/LICENSE"
     sha, n = sha_of(url)
-    return [{"name": "sentencepiece-license", "version": PINS["sentencepiece"], "kind": "license-file", "filename": "sentencepiece-LICENSE",
-             "url": url, "bytes": n, "sha256": sha, "index": "github.com/google/sentencepiece (tag v%s)" % PINS["sentencepiece"]}]
+    out = [{"name": "sentencepiece-license", "version": PINS["sentencepiece"], "kind": "license-file", "filename": "sentencepiece-LICENSE",
+            "url": url, "bytes": n, "sha256": sha, "index": "github.com/google/sentencepiece (tag v%s)" % PINS["sentencepiece"]}]
+    if rid == "arm64":
+        # Arm 公式。Arm Performance Libraries EULA v23.10（Document ID 109686_23.10_en、support.arm.com/documentation/109686/23-10/）。
+        # 第三者ミラーは使わない。同内容の Simplified EULA（developer.arm.com/GetEula?Id=7af4b10f-2d30-45c6-a97b-048c222ec0ef）と
+        # §1.1(c)(ii)・§2.1 の本文が一致することを確認済み。
+        sha, n = sha_of(ARMPL_EULA_URL)
+        out.append({"name": "armpl-eula", "version": "23.10", "kind": "license-file", "filename": "Arm-Performance-Libraries-EULA-23.10.pdf",
+                    "url": ARMPL_EULA_URL, "bytes": n, "sha256": sha, "index": "documentation-service.arm.com (Arm Performance Libraries EULA 23.10)"})
+    return out
 
 
 def upstream():
@@ -140,7 +150,7 @@ def upstream():
 def main():
     up = upstream()
     for rid, c in RIDS.items():
-        arts = [embed(c["embed"]), torch_wheel(c["plat"]), vc_redist(rid)] + extras()
+        arts = [embed(c["embed"]), torch_wheel(c["plat"]), vc_redist(rid)] + extras(rid)
         arts += [pypi_wheel(n, v, c["plat"]) for n, v in PINS.items()]
         lock = {
             "lockFormat": 1,
