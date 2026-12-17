@@ -10,6 +10,7 @@ using Whisparrot.Infrastructure.Logging;
 using Whisparrot.Infrastructure.Hane;
 using Whisparrot.Infrastructure.Models;
 using Whisparrot.Infrastructure.Network;
+using Whisparrot.Infrastructure.Haas;
 using Whisparrot.Infrastructure.Nemotron;
 using Whisparrot.Infrastructure.Polish;
 using Whisparrot.Infrastructure.Recognition;
@@ -47,6 +48,14 @@ internal static class TrayApp
         nemotron = NemotronEngine.Create(NemotronEngine.DefaultWorkerPath, NemotronModel.DefaultPath, () => nemotronModels.DownloadingId is not null);
         bool WantsNemotron(AppSettings s) => s.Recognition.Engine == RecognitionEngine.Local && s.Recognition.LocalEngine == LocalEngine.Nemotron;
 
+        // Haas（単体モードの一括認識。日本語専用・CPU）。ランタイム資産は exe の隣の zip を検証して展開し、モデルは別の ModelManager で固定リビジョンから取得する。
+        // ワーカーはトレイの寿命で 1 個だけ保持し、Haas を選んでいるときだけ先行準備する。
+        HaasEngine haas = null!;
+        var haasModels = new ModelManager(AppPaths.ModelsDirectory, HaasModel.Catalog(), network, isInUse: _ => haas?.IsLoaded == true);
+        var haasRuntime = HaasRuntime.CreateDefault(AppInfo.Version, NativeRuntime.CurrentRid());
+        haas = HaasEngine.Create(haasRuntime, HaasModel.DefaultPath, () => haasModels.DownloadingId is not null);
+        bool WantsHaas(AppSettings s) => s.Recognition.Engine == RecognitionEngine.Local && s.Recognition.LocalEngine == LocalEngine.Haas;
+
         var native = new NativeRuntime(resources, AppPaths.RuntimeCacheRoot, AppInfo.Version, NativeRuntime.CurrentRid());
         var forceCpu = string.Equals(Environment.GetEnvironmentVariable("WHISPARROT_BACKEND"), "cpu", StringComparison.OrdinalIgnoreCase);
         recognizer = new WhisperRecognizer(new WhisperRecognizerOptions(
@@ -61,7 +70,7 @@ internal static class TrayApp
         var chatGpt = new ChatGptAuthService(network, new ChatGptTokenStore(AppPaths.ChatGptTokenPath, protector));
         var polisher = new SettingsTextPolisher(() => settings.Current, protector, network, chatGpt);
         // 認識の選択（local / cloud）は録音開始時に固定する。ローカルの準備確認・ワーカーは既存の WhisperRecognizer のまま。
-        var recognition = new SettingsRecognizer(() => settings.Current, protector, network, recognizer, continuous: nemotron);
+        var recognition = new SettingsRecognizer(() => settings.Current, protector, network, recognizer, continuous: nemotron, haas: haas);
         // Hane 連携（設計 §4.6）。既定 OFF。ON のときだけ、録音開始時に前景の Hane へ文脈を取りにいく。
         var haneLink = new SettingsHaneLink(() => settings.Current, new HaneClient());
         var coordinator = new SessionCoordinator(recorder, recognition, injector, polisher, haneLink, () => settings.Current.Streaming);
@@ -69,6 +78,7 @@ internal static class TrayApp
         var diagnostics = new JsonlDiagnosticLog(AppPaths.DiagnosticsDirectory, AppInfo.DisplayVersion);
         coordinator.Diagnostics = diagnostics;
         nemotron.Diagnostics = diagnostics;
+        haas.Diagnostics = diagnostics;
 
         var pill = new PillWindow();
         var recoveryWindow = new RecoveryWindow();
@@ -114,7 +124,7 @@ internal static class TrayApp
             if (settingsWindow is not null) { settingsWindow.Activate(); return; }
             settingsWindow = new SettingsWindow(settings, protector, models, network, chatGpt, autostart,
                 hk => (hotkey.TryReplace(hk, out var err), err), () => hotkey.Adopted, () => recognizer.LastBackend, notice, () => lastRecognition,
-                updater, ApplyUpdate, new NemotronSettingsParts(nemotronModels, nemotron));
+                updater, ApplyUpdate, new NemotronSettingsParts(nemotronModels, nemotron), new HaasSettingsParts(haasModels, haas, haasRuntime));
             settingsWindow.Closed += (_, _) => settingsWindow = null;
             settingsWindow.Show();
             settingsWindow.Activate();
@@ -133,7 +143,8 @@ internal static class TrayApp
             var c = settings.Current.Recognition.Cloud;
             var host = CompatibleEndpointUrl.Validate(c.BaseUrl, out var u) is null && u is not null ? CompatibleEndpointUrl.DestinationHost(u) : "接続先未設定";
             engineItem.Text = cloud ? $"認識: クラウド（音声の送信先 {host}）"
-                : settings.Current.Recognition.LocalEngine == LocalEngine.Nemotron ? "認識: ローカル・Nemotron（音声は送信しません）" : "認識: ローカル（音声は送信しません）";
+                : settings.Current.Recognition.LocalEngine == LocalEngine.Nemotron ? "認識: ローカル・Nemotron（音声は送信しません）"
+                : settings.Current.Recognition.LocalEngine == LocalEngine.Haas ? "認識: ローカル・Haas（音声は送信しません）" : "認識: ローカル（音声は送信しません）";
         }
 
         var menu = new System.Windows.Forms.ContextMenuStrip();
@@ -292,6 +303,9 @@ internal static class TrayApp
             // Nemotron: 選んだら先行準備を始め、外したらワーカー（モデル）を回収する（録音中なら終了後）。
             if (WantsNemotron(next) && !WantsNemotron(old)) nemotron.PrepareInBackground();
             else if (!WantsNemotron(next) && WantsNemotron(old)) nemotron.ReleaseWhenIdle();
+            // Haas: 同じく、選んだら先行準備を始め、外したらワーカー（モデル）を回収する。
+            if (WantsHaas(next) && !WantsHaas(old)) haas.PrepareInBackground();
+            else if (!WantsHaas(next) && WantsHaas(old)) haas.ReleaseWhenIdle();
             if (old.Updates.IncludePrerelease != next.Updates.IncludePrerelease) _ = updater.CheckAsync(); // チャンネルを切り替えたら候補を取り直す
             UpdateTrayText();
         });
@@ -331,6 +345,8 @@ internal static class TrayApp
 
             // Nemotron を選んでいれば、起動時にモデルの検証とワーカーの起動・ウォームアップを背景で済ませる（録音開始の処理に載せない）。
             if (WantsNemotron(settings.Current)) nemotron.PrepareInBackground();
+            // Haas も同様（ランタイムの検証・展開、モデルの検証、起動・ウォームアップを背景で済ませる）。
+            if (WantsHaas(settings.Current)) haas.PrepareInBackground();
 
             // 初回起動の導線: ローカル選択中にモデルが使えなければ設定を開く（検証は背景で行い、キャッシュも温める）。
             // クラウド選択時はローカルモデルを要求しない（案内も検証もしない）。
@@ -355,6 +371,7 @@ internal static class TrayApp
             diagnostics.Dispose();
             recognizer.Dispose();
             nemotron.Dispose();
+            haas.Dispose();
             recorder.Dispose();
             tray.Visible = false;
         };

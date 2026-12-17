@@ -48,6 +48,21 @@ public static class RecoveryCodes
     public const string NemotronWorkerMissing = "nemotron_worker_missing";
     public const string NemotronWorkerFailed = "nemotron_worker_failed";
     public const string NemotronHaneLinked = "nemotron_hane_linked";
+    // 単体の連続認識（Haas）。理由コードは固定文字列だけで、本文・パス・例外の自由文は含めない（Haas 設計 §7）。
+    public const string HaasRuntimeMissing = "haas_runtime_missing";
+    public const string HaasRuntimeInvalid = "haas_runtime_invalid";
+    public const string HaasRuntimeExtractFailed = "haas_runtime_extract_failed";
+    public const string HaasModelMissing = "haas_model_missing";
+    public const string HaasModelInvalid = "haas_model_invalid";
+    public const string HaasModelDownloading = "haas_model_downloading";
+    public const string HaasWorkerStartFailed = "haas_worker_start_failed";
+    public const string HaasNotReady = "haas_not_ready";
+    public const string HaasDecodeTimeout = "haas_decode_timeout";
+    public const string HaasDecodeFailed = "haas_decode_failed";
+    public const string HaasWorkerExit = "haas_worker_exit";
+    public const string HaasProtocolError = "haas_protocol_error";
+    public const string HaasQueueFull = "haas_queue_full";
+    public const string HaasHaneLinked = "haas_hane_linked";
     public const string RecognitionBehind = "recognition_behind";
     public const string AudioLost = "audio_lost";
 
@@ -82,6 +97,8 @@ public static class RecoveryCodes
         PasteTimeout, PasteSendFailed, KeySendFailed, OutputDeadline, RetryDeadline, DeliveryUnconfirmed, ClipboardRestoreFailed, InternalError,
         HaneRejected, HaneUnconfirmed, PolishNotApplied, AutoStopped,
         NemotronModelMissing, NemotronModelInvalid, NemotronModelDownloading, NemotronWorkerMissing, NemotronWorkerFailed, NemotronHaneLinked,
+        HaasRuntimeMissing, HaasRuntimeInvalid, HaasRuntimeExtractFailed, HaasModelMissing, HaasModelInvalid, HaasModelDownloading,
+        HaasWorkerStartFailed, HaasNotReady, HaasDecodeTimeout, HaasDecodeFailed, HaasWorkerExit, HaasProtocolError, HaasQueueFull, HaasHaneLinked,
         RecognitionBehind, AudioLost,
         EngineBusy, RecognitionUnavailable, RecognitionQueueDeadline, RecognitionRunDeadline, PolishQueueDeadline, PolishRunDeadline, DrainDeadline,
         PolishCutoff, RawTooLarge, PolishTooLarge, SegmentLimit, HelloRejected, HelloTimeout, ServerMismatch, ConnectFailed, ProtocolRejected,
@@ -123,6 +140,20 @@ public static class RecoveryCodes
         NemotronWorkerMissing => "Nemotron の認識ワーカーが見つかりません",
         NemotronWorkerFailed => "Nemotron の認識ワーカーが使えません",
         NemotronHaneLinked => "Hane 連携中は Nemotron を使えません",
+        HaasRuntimeMissing => "Haas のランタイムが見つかりません",
+        HaasRuntimeInvalid => "Haas のランタイムの検証に失敗しました",
+        HaasRuntimeExtractFailed => "Haas のランタイムを展開できませんでした",
+        HaasModelMissing => "Haas のモデルが未取得です",
+        HaasModelInvalid => "Haas のモデルが壊れています",
+        HaasModelDownloading => "Haas のモデルを取得中です",
+        HaasWorkerStartFailed => "Haas の認識ワーカーを起動できませんでした",
+        HaasNotReady => "Haas の準備が間に合いませんでした",
+        HaasDecodeTimeout => "Haas の認識が時間切れです",
+        HaasDecodeFailed => "Haas の認識に失敗しました",
+        HaasWorkerExit => "Haas の認識ワーカーが終了しました",
+        HaasProtocolError => "Haas の認識ワーカーが不正な応答を返しました",
+        HaasQueueFull => "Haas の認識待ちが上限に達しました",
+        HaasHaneLinked => "Hane 連携中は Haas を使えません",
         RecognitionBehind => "認識が遅れています",
         AudioLost => "音声が欠けました",
         null => "",

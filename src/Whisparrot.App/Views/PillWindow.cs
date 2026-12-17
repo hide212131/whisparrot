@@ -207,9 +207,10 @@ internal sealed class PillWindow : Window
     {
         _levels.HorizontalAlignment = HorizontalAlignment.Stretch;
         _label.HorizontalAlignment = HorizontalAlignment.Center;
+        var haas = _live.Engine == "haas";
         string? text = _live.Note switch
         {
-            RecognitionNote.Preparing => "認識を準備中",
+            RecognitionNote.Preparing => haas ? "Haas の認識を準備中" : "認識を準備中",
             RecognitionNote.CatchingUp => "追いつき中",
             RecognitionNote.Behind => "認識が遅れています",
             _ => null,
@@ -223,7 +224,7 @@ internal sealed class PillWindow : Window
             _label.Text = text;
             _label.ToolTip = _live.Note switch
             {
-                RecognitionNote.Preparing => "認識を準備しています。録音は続き、準備でき次第、遅れた音声を先に認識します",
+                RecognitionNote.Preparing => haas ? "Haas の認識を準備しています。録音は続き、準備でき次第、遅れた音声を先に認識します" : "認識を準備しています。録音は続き、準備でき次第、遅れた音声を先に認識します",
                 RecognitionNote.CatchingUp => "遅れた音声を実時間より速く認識しています",
                 RecognitionNote.Behind => "認識が実時間に間に合っていません。遅れが 32 秒に達すると録音を止めます",
                 _ => null,
@@ -236,9 +237,20 @@ internal sealed class PillWindow : Window
             _levels.HorizontalAlignment = HorizontalAlignment.Left;
             _label.Visibility = Visibility.Visible;
             _label.HorizontalAlignment = HorizontalAlignment.Right;
-            _label.Text = "Whisper";
-            _label.ToolTip = "Nemotron を使えないため、この回は Whisper で認識します";
+            _label.Text = haas ? "今回は Whisper で認識" : "Whisper";
+            _label.ToolTip = (haas ? "Haas" : "Nemotron") + " を使えないため、この回は Whisper で認識します";
             AutomationProperties.SetName(_label, "Whisper で認識");
+        }
+        else if (haas && _live.Note == RecognitionNote.None)
+        {
+            // Haas は暫定文を出さない。準備済みで録音中であることを小さく示す（レベル表示は残す）。
+            _levels.Visibility = Visibility.Visible;
+            _levels.HorizontalAlignment = HorizontalAlignment.Left;
+            _label.Visibility = Visibility.Visible;
+            _label.HorizontalAlignment = HorizontalAlignment.Right;
+            _label.Text = "Haas で認識中";
+            _label.ToolTip = "Haas で認識しています。話し終えると区間ごとに認識して入力します";
+            AutomationProperties.SetName(_label, "Haas で認識中");
         }
         else
         {

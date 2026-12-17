@@ -1,0 +1,239 @@
+{
+  "lockFormat": 1,
+  "rid": "arm64",
+  "python": {
+    "version": "3.13.17",
+    "abi": "cp313",
+    "tag": "cp313-cp313-win_arm64"
+  },
+  "artifacts": [
+    {
+      "name": "cpython-embeddable",
+      "version": "3.13.17",
+      "kind": "embeddable-zip",
+      "filename": "python-3.13.17-embed-arm64.zip",
+      "url": "https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-arm64.zip",
+      "bytes": 10813980,
+      "sha256": "7b58787a047b400edbfcb539aa3cdb4e2ed77bf0f22cae42b7c01cedd7dd6614",
+      "index": "python.org (SHA-256 は初回取得時に計算して固定。公式 GPG/Sigstore 署名との照合は別途)"
+    },
+    {
+      "name": "torch",
+      "version": "2.15.0+cpu",
+      "kind": "wheel",
+      "filename": "torch-2.15.0+cpu-cp313-cp313-win_arm64.whl",
+      "url": "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp313-cp313-win_arm64.whl",
+      "bytes": 77769817,
+      "sha256": "e01d89c7cbc6c07a5d8a03ecff767083a2d997ee030622e96e406f92a06cee11",
+      "index": "download.pytorch.org/whl/cpu"
+    },
+    {
+      "name": "vc-redist",
+      "version": "14.x (VC_redist.arm64.exe from aka.ms/vs/17/release; 取得日の最新)",
+      "kind": "vc-redist",
+      "filename": "vc_redist.arm64.exe",
+      "url": "https://download.visualstudio.microsoft.com/download/pr/d7450eb5-03e1-436d-9e7e-deb5fe4759b3/5139E1440C3A20B92153A4DB561C069A0175AAF76C276C3E5B6F56099EDCF4B0/VC_redist.arm64.exe",
+      "bytes": 11722336,
+      "sha256": "5139e1440c3a20b92153a4db561c069a0175aaf76c276c3e5b6f56099edcf4b0",
+      "index": "download.visualstudio.microsoft.com"
+    },
+    {
+      "name": "sentencepiece-license",
+      "version": "0.2.3",
+      "kind": "license-file",
+      "filename": "sentencepiece-LICENSE",
+      "url": "https://raw.githubusercontent.com/google/sentencepiece/v0.2.3/LICENSE",
+      "bytes": 11358,
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "index": "github.com/google/sentencepiece (tag v0.2.3)"
+    },
+    {
+      "name": "armpl-eula",
+      "version": "23.10",
+      "kind": "license-file",
+      "filename": "Arm-Performance-Libraries-EULA-23.10.pdf",
+      "url": "https://documentation-service.arm.com/static/665ef1a9b726882bc0c930b0",
+      "bytes": 209475,
+      "sha256": "9876ee4e9c987163069e388ccda9735bdf41294a96a8f4138eff091848338178",
+      "index": "documentation-service.arm.com (Arm Performance Libraries EULA 23.10)"
+    },
+    {
+      "name": "numpy",
+      "version": "2.5.5",
+      "kind": "wheel",
+      "filename": "numpy-2.5.5-cp313-cp313-win_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/ac/b0/792631d03588912e948c1249c03a78ca9af0c548670f8fd63ea014cbc14a/numpy-2.5.5-cp313-cp313-win_arm64.whl",
+      "bytes": 10528296,
+      "sha256": "e0b87886bb45621d9279dad4ab9f2d154b5db0b019d378c107b8f71527b06a4a",
+      "index": "pypi.org"
+    },
+    {
+      "name": "safetensors",
+      "version": "0.8.0",
+      "kind": "wheel",
+      "filename": "safetensors-0.8.0-cp310-abi3-win_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/8d/fc/7eedc3510d97878876e32774eebbeb61c43f148a96e915c84229a3e967aa/safetensors-0.8.0-cp310-abi3-win_arm64.whl",
+      "bytes": 340500,
+      "sha256": "f7838e5135a406ad3e02efdcb8cf2e5397d368b0154537c4fec682dbc544d452",
+      "index": "pypi.org"
+    },
+    {
+      "name": "sentencepiece",
+      "version": "0.2.3",
+      "kind": "wheel",
+      "filename": "sentencepiece-0.2.3-cp313-cp313-win_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/00/18/12f01c575ea8afaa459959b9f71175c2caa9268639defe367db6d66a89bf/sentencepiece-0.2.3-cp313-cp313-win_arm64.whl",
+      "bytes": 1860989,
+      "sha256": "01e62cf99d3af7950cff04986c7e58dd4cd376fcf2367cd1c5314182d5f4adc5",
+      "index": "pypi.org"
+    },
+    {
+      "name": "cffi",
+      "version": "2.1.1",
+      "kind": "wheel",
+      "filename": "cffi-2.1.1-cp313-cp313-win_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/01/9a/11f687cb39d6a3504060d5242f04f48c735afb4d3d533958a20594890cb2/cffi-2.1.1-cp313-cp313-win_arm64.whl",
+      "bytes": 180078,
+      "sha256": "63bbfd5ded17c4840ac07cd8f1c21ba9d9708141f840b324f422f41b207e3973",
+      "index": "pypi.org"
+    },
+    {
+      "name": "pycparser",
+      "version": "3.12",
+      "kind": "wheel",
+      "filename": "pycparser-3.12-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/b6/ae/315bbeee126a769cbde43cf4908acb4b40408d8bf8bbf334dd7368d8dadf/pycparser-3.12-py3-none-any.whl",
+      "bytes": 62600,
+      "sha256": "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e",
+      "index": "pypi.org"
+    },
+    {
+      "name": "typing_extensions",
+      "version": "4.16.0",
+      "kind": "wheel",
+      "filename": "typing_extensions-4.16.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+      "bytes": 45571,
+      "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
+      "index": "pypi.org"
+    },
+    {
+      "name": "filelock",
+      "version": "4.6.1",
+      "kind": "wheel",
+      "filename": "filelock-4.6.1-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/27/2d/cbdad25dc8ade52160e1fae87031eec54e819efe1e8d2ea59e7c48428c22/filelock-4.6.1-py3-none-any.whl",
+      "bytes": 250431,
+      "sha256": "0f1ee9110f1af1516e3261b747b6b0e37329f441130399837c305e1d1344a091",
+      "index": "pypi.org"
+    },
+    {
+      "name": "fsspec",
+      "version": "2026.9.0",
+      "kind": "wheel",
+      "filename": "fsspec-2026.9.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/6c/c0/a98505f18594f1bce828bb159cec0fcf9860562f1a2c85913409fc8f3d9e/fsspec-2026.9.0-py3-none-any.whl",
+      "bytes": 221738,
+      "sha256": "8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f",
+      "index": "pypi.org"
+    },
+    {
+      "name": "sympy",
+      "version": "1.14.0",
+      "kind": "wheel",
+      "filename": "sympy-1.14.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/a2/09/77d55d46fd61b4a135c444fc97158ef34a095e5681d0a6c10b75bf356191/sympy-1.14.0-py3-none-any.whl",
+      "bytes": 6299353,
+      "sha256": "e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5",
+      "index": "pypi.org"
+    },
+    {
+      "name": "mpmath",
+      "version": "1.3.0",
+      "kind": "wheel",
+      "filename": "mpmath-1.3.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/43/e3/7d92a15f894aa0c9c4b49b8ee9ac9850d6e63b03c9c32c0367a13ae62209/mpmath-1.3.0-py3-none-any.whl",
+      "bytes": 536198,
+      "sha256": "a0b2b9fe80bbcd81a6647ff13108738cfb482d481d826cc0e02f5b35e5c88d2c",
+      "index": "pypi.org"
+    },
+    {
+      "name": "networkx",
+      "version": "3.7",
+      "kind": "wheel",
+      "filename": "networkx-3.7-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/7e/cd/fe58041e9011f307c490e3e17dd48cc516448f7c698a3f2d9d9d65d7e6a8/networkx-3.7-py3-none-any.whl",
+      "bytes": 2142205,
+      "sha256": "e3fd2c13a7814cee3746340d8d7f8598a67f16a58bf47fb7f8793fab6efca1b0",
+      "index": "pypi.org"
+    },
+    {
+      "name": "jinja2",
+      "version": "3.1.6",
+      "kind": "wheel",
+      "filename": "jinja2-3.1.6-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/62/a1/3d680cbfd5f4b8f15abc1d571870c5fc3e594bb582bc3b64ea099db13e56/jinja2-3.1.6-py3-none-any.whl",
+      "bytes": 134899,
+      "sha256": "85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67",
+      "index": "pypi.org"
+    },
+    {
+      "name": "markupsafe",
+      "version": "3.0.4",
+      "kind": "wheel",
+      "filename": "markupsafe-3.0.4-cp313-cp313-win_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/9f/a8/9b662783ffaa1149221432a923cee562f78b9cbbb8baa3df9b3753e63e1e/markupsafe-3.0.4-cp313-cp313-win_arm64.whl",
+      "bytes": 14189,
+      "sha256": "06de8ef6331f6e822c28d577dc8bf43fe398800477c49498f38fc38b67ff33fc",
+      "index": "pypi.org"
+    },
+    {
+      "name": "setuptools",
+      "version": "84.2.1",
+      "kind": "wheel",
+      "filename": "setuptools-84.2.1-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/ef/55/6dc6d6bb953bdfc52519a0059592c52b6e3b8ad51cf8256dffceb55b0610/setuptools-84.2.1-py3-none-any.whl",
+      "bytes": 876263,
+      "sha256": "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2",
+      "index": "pypi.org"
+    }
+  ],
+  "upstream": [
+    {
+      "name": "haas-upstream/haas.py",
+      "version": "ca524571ffb88d048abf3fba3211e2e2d1fad9e4",
+      "kind": "file",
+      "filename": "haas.py",
+      "url": "https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-Ternary/resolve/ca524571ffb88d048abf3fba3211e2e2d1fad9e4/haas.py",
+      "bytes": 11912,
+      "sha256": "5733df2da5ab9d17ba96c24b6e0ab60792af1ff45ae40d6231712cbc4d01b4ef",
+      "index": "huggingface.co (固定リビジョン)"
+    },
+    {
+      "name": "haas-upstream/packing.py",
+      "version": "ca524571ffb88d048abf3fba3211e2e2d1fad9e4",
+      "kind": "file",
+      "filename": "packing.py",
+      "url": "https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-Ternary/resolve/ca524571ffb88d048abf3fba3211e2e2d1fad9e4/packing.py",
+      "bytes": 1478,
+      "sha256": "df43988f09d8e2f092c3a9b2cce4a05914744e0753bc2861e7ec15ca56b77b63",
+      "index": "huggingface.co (固定リビジョン)"
+    },
+    {
+      "name": "haas-upstream/LICENSE",
+      "version": "ca524571ffb88d048abf3fba3211e2e2d1fad9e4",
+      "kind": "file",
+      "filename": "LICENSE",
+      "url": "https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-Ternary/resolve/ca524571ffb88d048abf3fba3211e2e2d1fad9e4/LICENSE",
+      "bytes": 11358,
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "index": "huggingface.co (固定リビジョン)"
+    }
+  ],
+  "model": {
+    "filename": "haas-ja-ternary.safetensors",
+    "bytes": 174627045,
+    "sha256": "d213d05ce39b86a345ed165eec036d3620b040c0945ca66508297b98d3b5d84f",
+    "url": "https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-Ternary/resolve/ca524571ffb88d048abf3fba3211e2e2d1fad9e4/haas-ja-ternary.safetensors"
+  }
+}

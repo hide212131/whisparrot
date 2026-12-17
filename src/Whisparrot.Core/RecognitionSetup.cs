@@ -29,8 +29,8 @@ public abstract record RecognitionSetup
         Func<string?>? BatchProblem = null) : RecognitionSetup;
 }
 
-/// <summary>選んだ認識（Nemotron）が使えず、この回だけ Whisper を使う。<paramref name="Notice"/> は利用者向け、<paramref name="Code"/> は診断の理由コード。</summary>
-public sealed record RecognitionFallback(string Notice, string Code);
+/// <summary>選んだ認識（Nemotron・Haas）が使えず、この回だけ Whisper を使う。<paramref name="Notice"/> は利用者向け、<paramref name="Code"/> は診断の理由コード。</summary>
+public sealed record RecognitionFallback(string Notice, string Code, string? Engine = null);
 
 /// <summary>現在の設定から認識の構えを作る。例外を投げない（投げた場合は Coordinator が Unconfigured 扱いにする）。</summary>
 public interface IRecognitionSource

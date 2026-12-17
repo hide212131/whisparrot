@@ -1,0 +1,37 @@
+# Haas フェーズ0 スパイク: x64 ネイティブ Windows で同じ資産・同じドライバーを回す（未実行。ブランチを push した場合のみ動く）。
+# ベンチ音声は公開リポジトリに置けないため、zip（part1.wav / part2.wav）の取得 URL をシークレット HAAS_BENCH_AUDIO_URL に置く。
+name: haas-phase0-spike
+on:
+  workflow_dispatch:
+jobs:
+  assemble:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - run: sudo apt-get update && sudo apt-get install -y 7zip && pip install pefile
+      - run: python tools/haas-phase0/assemble.py --rid x64 --out out --cache .cache --pyc-python "$(which python)"
+      - uses: actions/upload-artifact@v4
+        with: { name: haas-runtime-x64, path: out/haas-runtime-x64.* }
+  measure:
+    needs: assemble
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: haas-runtime-x64, path: in }
+      - name: Fetch inputs
+        shell: pwsh
+        env: { AUDIO_URL: "${{ secrets.HAAS_BENCH_AUDIO_URL }}" }
+        run: |
+          Invoke-WebRequest "https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-Ternary/resolve/ca524571ffb88d048abf3fba3211e2e2d1fad9e4/haas-ja-ternary.safetensors" -OutFile in/haas-ja-ternary.safetensors
+          Invoke-WebRequest $env:AUDIO_URL -OutFile audio.zip; Expand-Archive audio.zip in
+          Copy-Item tools/haas-phase0/bench/ref-part*.txt in/
+          # ブートストラップ: ロックの組み込み CPython をそのまま展開（システム Python は使わない）
+          $u = (Get-Content tools/haas-phase0/lock/x64.lock.json | ConvertFrom-Json).artifacts | Where-Object name -eq 'cpython-embeddable'
+          Invoke-WebRequest $u.url -OutFile boot.zip; Expand-Archive boot.zip bootstrap
+          Copy-Item -Recurse tools/haas-phase0/driver driver; Copy-Item tools/haas-phase0/run/run_win.bat .
+      - run: cmd /c run_win.bat x64 "${{ github.workspace }}"
+      - uses: actions/upload-artifact@v4
+        with: { name: haas-phase0-x64-results, path: out-x64 }

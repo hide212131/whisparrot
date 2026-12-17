@@ -171,6 +171,13 @@ internal sealed class FakeStreamingRecorder : IStreamingRecorder
 
     public void PushSeconds(float value, double seconds) => Push(value, (int)(seconds * PcmAudio.SampleRate));
 
+    /// <summary>任意の PCM を流す（発話・無音を含む信号の再現に使う）。</summary>
+    public void PushData(float[] data)
+    {
+        _ch.Writer.TryWrite(new PcmFrame(_pos, data));
+        _pos += data.Length;
+    }
+
     /// <summary>音声の欠け（受け入れを省いた箇所）を作る。</summary>
     public void Skip(int samples) => _pos += samples;
 

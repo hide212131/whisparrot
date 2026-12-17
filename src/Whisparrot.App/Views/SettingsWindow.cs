@@ -8,6 +8,7 @@ using Whisparrot.Infrastructure.Audio;
 using Whisparrot.Infrastructure.ChatGpt;
 using Whisparrot.Infrastructure.Models;
 using Whisparrot.Infrastructure.Network;
+using Whisparrot.Infrastructure.Haas;
 using Whisparrot.Infrastructure.Nemotron;
 using Whisparrot.Infrastructure.Recognition;
 using Whisparrot.Infrastructure.Settings;
@@ -17,6 +18,9 @@ namespace Whisparrot.App.Views;
 
 /// <summary>設定画面が使う Nemotron の部品（モデル取得とワーカーの状態）。null なら Nemotron の項目を出さない。</summary>
 internal sealed record NemotronSettingsParts(ModelManager Models, NemotronEngine Engine);
+
+/// <summary>設定画面が使う Haas の部品（モデル取得とワーカー・ランタイムの状態）。null なら Haas の項目を出さない。</summary>
+internal sealed record HaasSettingsParts(ModelManager Models, HaasEngine Engine, IHaasRuntime Runtime);
 
 /// <summary>
 /// 設計 §6.2 の項目を操作できる最小限の設定ウィンドウ（見た目・アクセシビリティの完成は T14）。
@@ -53,7 +57,14 @@ internal sealed class SettingsWindow : Window
     private readonly TextBlock _backend = new();
     private CancellationTokenSource? _download;
     private readonly NemotronSettingsParts? _nemo;
-    private readonly CheckBox _useNemotron = new() { Content = "Nemotron のストリーミング認識を使う（単体モードの録音中に認識し、確定した発話から入力します）" };
+    private readonly HaasSettingsParts? _haas;
+    // ローカル認識の実装（排他）。Whisper は上のモデル選択、Nemotron・Haas は下の専用モデルを使う。
+    private readonly RadioButton _leWhisper = new() { Content = "Whisper（既定。上で選んだモデルで認識します）", GroupName = "localengine" };
+    private readonly RadioButton _leNemotron = new() { Content = "Nemotron のストリーミング認識（単体モードの録音中に認識し、確定した発話から入力します）", GroupName = "localengine" };
+    private readonly RadioButton _leHaas = new() { Content = "Haas（日本語専用・CPU。話し終えた区間ごとに認識して入力します）", GroupName = "localengine" };
+    private readonly TextBlock _haasStatus = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0), TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock _haasRuntimeStatus = new() { Margin = new Thickness(20, 2, 0, 0), TextWrapping = TextWrapping.Wrap, Foreground = System.Windows.Media.Brushes.DimGray };
+    private readonly Button _haasButton = new() { Content = "取得", Padding = new Thickness(10, 1, 10, 1), IsEnabled = false };
     private readonly TextBlock _nemoStatus = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0), TextWrapping = TextWrapping.Wrap };
     private readonly Button _nemoButton = new() { Content = "取得", Padding = new Thickness(10, 1, 10, 1), IsEnabled = false };
 
@@ -113,9 +124,9 @@ internal sealed class SettingsWindow : Window
 
     public SettingsWindow(SettingsService settings, ISecretProtector protector, ModelManager models, NetworkContext network, ChatGptAuthService chatGpt,
         AutostartService autostart, Func<Hotkey, (bool Ok, int Error)> tryHotkey, Func<Hotkey?> adoptedHotkey, Func<string?> backendText, string? notice, Func<string?>? lastRecognitionText = null,
-        UpdateService? updater = null, Action? applyUpdate = null, NemotronSettingsParts? nemotron = null)
+        UpdateService? updater = null, Action? applyUpdate = null, NemotronSettingsParts? nemotron = null, HaasSettingsParts? haas = null)
     {
-        _updater = updater; _applyUpdate = applyUpdate; _nemo = nemotron;
+        _updater = updater; _applyUpdate = applyUpdate; _nemo = nemotron; _haas = haas;
         _settings = settings; _protector = protector; _models = models; _network = network; _chatGpt = chatGpt;
         _autostart = autostart; _tryHotkey = tryHotkey; _adoptedHotkey = adoptedHotkey; _backendText = backendText; _lastRecognitionText = lastRecognitionText;
 
@@ -150,7 +161,7 @@ internal sealed class SettingsWindow : Window
         Content = root;
 
         Load(settings.Current);
-        Loaded += async (_, _) => { await RefreshModelStatusAsync(); await RefreshNemotronStatusAsync(); };
+        Loaded += async (_, _) => { await RefreshModelStatusAsync(); await RefreshNemotronStatusAsync(); await RefreshHaasStatusAsync(); };
         Closed += (_, _) => _login?.Dispose();
         if (_updater is not null)
         {
@@ -284,7 +295,7 @@ internal sealed class SettingsWindow : Window
         items.Add(_progress);
         items.Add(new TextBlock { Text = "モデルはこのアプリの models フォルダへ保存され、SHA-256 を照合して使われます。", Foreground = System.Windows.Media.Brushes.DimGray, TextWrapping = TextWrapping.Wrap });
         items.Add(_backend);
-        if (_nemo is not null) items.Add(BuildNemotron());
+        if (_nemo is not null || _haas is not null) items.Add(BuildLocalEngines());
         foreach (var i in items) _localPanel.Children.Add(i);
 
         _engLocal.Checked += (_, _) => UpdateEngineVisibility();
@@ -667,7 +678,9 @@ internal sealed class SettingsWindow : Window
         _appRouteItems.AddRange(s.Insertion.AppRoutes);
         RefreshAppRoutes();
         _modelRadios[s.Recognition.Model].IsChecked = true;
-        _useNemotron.IsChecked = s.Recognition.LocalEngine == LocalEngine.Nemotron;
+        _leNemotron.IsChecked = s.Recognition.LocalEngine == LocalEngine.Nemotron;
+        _leHaas.IsChecked = s.Recognition.LocalEngine == LocalEngine.Haas;
+        _leWhisper.IsChecked = s.Recognition.LocalEngine == LocalEngine.Whisper;
         _cUrl.Text = s.Recognition.Cloud.BaseUrl;
         _cModel.Text = s.Recognition.Cloud.Model;
         _cLang.Text = s.Recognition.Cloud.Language;
@@ -709,39 +722,71 @@ internal sealed class SettingsWindow : Window
         _lastRecognition.Text = "今回の認識: " + (_lastRecognitionText?.Invoke() ?? "未実行");
     }
 
-    // ---- Nemotron（単体モードのストリーミング認識）----
+    // ---- ローカル認識の実装（Whisper / Nemotron / Haas の排他選択）と、Nemotron・Haas の専用モデル ----
 
-    private UIElement BuildNemotron()
+    private UIElement BuildLocalEngines()
     {
         var panel = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
-        panel.Children.Add(_useNemotron);
-        var note = new TextBlock
-        {
-            Text = "単体モード（ホットキーでの録音）だけが使います。エンジンモード（Hane 連携）とファイル入力は Whisper のままです。"
-                + "Nemotron が使えない回は、その回だけ Whisper で認識します（設定は書き換えません）。",
-            Foreground = System.Windows.Media.Brushes.DimGray, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(20, 2, 0, 4),
-        };
-        panel.Children.Add(note);
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(20, 0, 0, 0) };
-        row.Children.Add(new TextBlock { Text = $"{NemotronModel.FileName}（{NemotronModel.Size / (1024.0 * 1024):N0} MiB）", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
-        row.Children.Add(_nemoStatus);
-        row.Children.Add(_nemoButton);
-        panel.Children.Add(row);
+        panel.Children.Add(new TextBlock { Text = "ローカル認識の実装", FontWeight = FontWeights.SemiBold });
+        panel.Children.Add(_leWhisper);
+        if (_nemo is not null) panel.Children.Add(BuildNemotronSection());
+        if (_haas is not null) panel.Children.Add(BuildHaasSection());
+        return panel;
+    }
+
+    private static TextBlock NoteText(string text, double left = 20) => new()
+    {
+        Text = text, Foreground = System.Windows.Media.Brushes.DimGray, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(left, 2, 0, 4),
+    };
+
+    private static TextBlock LinkText(string caption, Uri uri)
+    {
         var link = new TextBlock { Margin = new Thickness(20, 2, 0, 0), TextWrapping = TextWrapping.Wrap };
-        var card = new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run("モデルカードとライセンス（OpenMDW-1.1）を開く")) { NavigateUri = NemotronModel.ModelCardUrl };
+        var card = new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run(caption)) { NavigateUri = uri };
         card.RequestNavigate += (_, e) =>
         {
             try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(e.Uri.AbsoluteUri) { UseShellExecute = true }); } catch { }
             e.Handled = true;
         };
         link.Inlines.Add(card);
-        panel.Children.Add(link);
-        panel.Children.Add(new TextBlock
-        {
-            Text = "「取得」を押すと、NVIDIA の配布元（Hugging Face）からこの PC へ直接取得し、サイズと SHA-256 を照合します。アプリ本体には同梱されません。取得前にモデルカードとライセンスをご確認ください。",
-            Foreground = System.Windows.Media.Brushes.DimGray, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(20, 2, 0, 0),
-        });
+        return link;
+    }
+
+    private UIElement BuildNemotronSection()
+    {
+        var panel = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
+        panel.Children.Add(_leNemotron);
+        panel.Children.Add(NoteText("単体モード（ホットキーでの録音）とエンジンモード（Hane 連携）で使います。ファイル入力は Whisper のままです。"
+            + "Nemotron が使えない回は、その回だけ Whisper で認識します（設定は書き換えません）。"));
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(20, 0, 0, 0) };
+        row.Children.Add(new TextBlock { Text = $"{NemotronModel.FileName}（{NemotronModel.Size / (1024.0 * 1024):N0} MiB）", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
+        row.Children.Add(_nemoStatus);
+        row.Children.Add(_nemoButton);
+        panel.Children.Add(row);
+        panel.Children.Add(LinkText("モデルカードとライセンス（OpenMDW-1.1）を開く", NemotronModel.ModelCardUrl));
+        panel.Children.Add(NoteText("「取得」を押すと、NVIDIA の配布元（Hugging Face）からこの PC へ直接取得し、サイズと SHA-256 を照合します。アプリ本体には同梱されません。取得前にモデルカードとライセンスをご確認ください。"));
         _nemoButton.Click += async (_, _) => await OnNemotronButton();
+        return panel;
+    }
+
+    private UIElement BuildHaasSection()
+    {
+        var panel = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
+        panel.Children.Add(_leHaas);
+        panel.Children.Add(NoteText("日本語専用・CPU で認識します（言語設定は日本語に固定）。単体モード（ホットキーでの通常録音）が使い、話し終えた区間ごとに認識して入力します。"
+            + "暫定文は表示しません。エンジンモード（Hane 連携）とファイル入力は Whisper のままです。"
+            + "Haas が使えない回は、その回だけ Whisper で認識します（設定は書き換えません）。"));
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(20, 0, 0, 0) };
+        row.Children.Add(new TextBlock { Text = $"{HaasModel.FileName}（{HaasModel.Size / (1024.0 * 1024):N0} MiB）", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
+        row.Children.Add(_haasStatus);
+        row.Children.Add(_haasButton);
+        panel.Children.Add(row);
+        panel.Children.Add(_haasRuntimeStatus);
+        panel.Children.Add(LinkText("モデルカード（Haas-ja-v1.0-Ternary）を開く", HaasModel.ModelCardUrl));
+        panel.Children.Add(LinkText("ライセンス（Apache-2.0）を開く", HaasModel.LicenseUrl));
+        panel.Children.Add(NoteText("Third Intelligence の Haas-ja-v1.0 を第三者（StudioYebisu-ship-it）が独自に三値化した非公式派生です。"
+            + "「取得」を押すと、配布元（Hugging Face）の固定リビジョンからこの PC へ直接取得し、サイズと SHA-256 を照合します。アプリ本体には同梱されません。取得前にモデルカードとライセンスをご確認ください。"));
+        _haasButton.Click += async (_, _) => await OnHaasButton();
         return panel;
     }
 
@@ -769,26 +814,61 @@ internal sealed class SettingsWindow : Window
         catch (Exception ex) { _nemoStatus.Text = "確認できません"; _nemoStatus.ToolTip = ex.Message; }
     }
 
-    private async Task OnNemotronButton()
+    private async Task RefreshHaasStatusAsync()
     {
-        if (_nemo is null) return;
+        if (_haas is null) return;
+        _haasStatus.Text = "確認中…";
+        try
+        {
+            var st = await _haas.Models.GetStatusAsync(HaasModel.Id);
+            _haasStatus.Text = st.State switch
+            {
+                ModelState.Ready => "取得済み（検証済み）",
+                ModelState.NotDownloaded => "未取得",
+                ModelState.Corrupt => "壊れています",
+                _ => "取得中",
+            };
+            _haasStatus.ToolTip = st.Detail;
+            var downloading = _download is not null;
+            _haasButton.Content = downloading && st.State == ModelState.Downloading ? "取消" : st.State == ModelState.Corrupt ? "再取得" : "取得";
+            _haasButton.IsEnabled = st.State == ModelState.Downloading || (!downloading && st.State != ModelState.Ready);
+            // ランタイムの準備状態（モデルとは別）。資産がなければ Haas は使えず、その回は Whisper になる。
+            var worker = _haas.Engine.Status;
+            _haasRuntimeStatus.Text = !_haas.Runtime.IsAvailable
+                ? "ランタイム: 見つかりません（アプリと同じフォルダの haas-runtime-*.zip が必要です）"
+                : worker.State == ContinuousState.Ready ? "ランタイム: 準備済み"
+                : worker.State == ContinuousState.Preparing ? "ランタイム: 準備中（初回は検証・展開に時間がかかります）"
+                : $"ランタイム: {worker.Reason}";
+        }
+        catch (Exception ex) { _haasStatus.Text = "確認できません"; _haasStatus.ToolTip = ex.Message; }
+    }
+
+    private Task OnNemotronButton() => _nemo is null ? Task.CompletedTask
+        : RunModelDownloadAsync(_nemo.Models, NemotronModel.Id, _nemoStatus, _nemoButton, _nemo.Engine.Invalidate);
+
+    private Task OnHaasButton() => _haas is null ? Task.CompletedTask
+        : RunModelDownloadAsync(_haas.Models, HaasModel.Id, _haasStatus, _haasButton, _haas.Engine.Invalidate);
+
+    /// <summary>専用モデル（Nemotron・Haas）の取得。進捗・取消・再取得は共通。完了したら認識器へ通知して背景で検証・先行準備させる。</summary>
+    private async Task RunModelDownloadAsync(ModelManager manager, string id, TextBlock status, Button button, Action onDownloaded)
+    {
         if (_download is not null) { _download.Cancel(); return; }
         _error.Text = "";
         _download = new CancellationTokenSource();
         _progress.Visibility = Visibility.Visible; _progress.Value = 0;
-        _nemoStatus.Text = "取得中 0%";
-        _nemoButton.Content = "取消"; _nemoButton.IsEnabled = true;
+        status.Text = "取得中 0%";
+        button.Content = "取消"; button.IsEnabled = true;
         foreach (var b in _modelButtons.Values) b.IsEnabled = false;
         var progress = new Progress<DownloadProgress>(p =>
         {
             var pct = p.BytesDone * 100.0 / Math.Max(1, p.BytesTotal);
             _progress.Value = pct;
-            _nemoStatus.Text = $"取得中 {pct:N0}%（{p.BytesDone / (1024 * 1024):N0} / {p.BytesTotal / (1024 * 1024):N0} MiB）";
+            status.Text = $"取得中 {pct:N0}%（{p.BytesDone / (1024 * 1024):N0} / {p.BytesTotal / (1024 * 1024):N0} MiB）";
         });
         try
         {
-            await Task.Run(() => _nemo.Models.DownloadAsync(NemotronModel.Id, progress, _download.Token));
-            _nemo.Engine.Invalidate(); // 取得完了。背景で検証・先行準備する
+            await Task.Run(() => manager.DownloadAsync(id, progress, _download.Token));
+            onDownloaded(); // 取得完了。背景で検証・先行準備する
         }
         catch (OperationCanceledException) { _error.Text = "取得を中止しました。モデルは配置していません。"; }
         catch (Exception ex) { _error.Text = $"モデルを取得できませんでした: {ex.Message}"; }
@@ -799,6 +879,7 @@ internal sealed class SettingsWindow : Window
         }
         await RefreshModelStatusAsync();
         await RefreshNemotronStatusAsync();
+        await RefreshHaasStatusAsync();
     }
 
     // ---- モデル ----
@@ -896,7 +977,7 @@ internal sealed class SettingsWindow : Window
             {
                 Model = _modelRadios.First(kv => kv.Value.IsChecked == true).Key,
                 Engine = _engCloud.IsChecked == true ? RecognitionEngine.Cloud : RecognitionEngine.Local,
-                LocalEngine = _useNemotron.IsChecked == true ? LocalEngine.Nemotron : LocalEngine.Whisper,
+                LocalEngine = _leHaas.IsChecked == true ? LocalEngine.Haas : _leNemotron.IsChecked == true ? LocalEngine.Nemotron : LocalEngine.Whisper,
                 Cloud = ReadCloudForm(),
             },
             Cleanup = cur.Cleanup with

@@ -73,7 +73,7 @@ public sealed partial class SessionCoordinator
 
     private void PublishLive(StreamRun run)
     {
-        if (run.Cont is { } c) SetLive(new LiveRecognition(c.LiveNote, c.Partial));
+        if (run.Cont is { } c) SetLive(new LiveRecognition(c.LiveNote, c.Partial, c.Recognizer.EngineId));
     }
 
     // ── 開始 ──
@@ -91,10 +91,10 @@ public sealed partial class SessionCoordinator
             // 連続認識の確定原文を Hane の一括投入へ渡す経路は未接続。選択は変えず、この回だけ Whisper で認識する。
             if (recognize.BatchProblem?.Invoke() is { } problem)
             {
-                Notify(NoticeKind.Error, $"Hane 連携中は Nemotron を使えず、Whisper も準備できていません（{problem}）");
+                Notify(NoticeKind.Error, $"Hane 連携中は {continuous.DisplayName} を使えず、Whisper も準備できていません（{problem}）");
                 return true;
             }
-            fallback = new RecognitionFallback("Hane 連携中は Nemotron を使えないため、今回は Whisper で認識します", RecoveryCodes.NemotronHaneLinked);
+            fallback = new RecognitionFallback($"Hane 連携中は {continuous.DisplayName} を使えないため、今回は Whisper で認識します", continuous.HaneLinkedCode);
             return false;
         }
         if (target is null)
@@ -142,9 +142,10 @@ public sealed partial class SessionCoordinator
     private void LaunchContinuous(StreamRun run, ChannelReader<PcmFrame> reader, bool cold)
     {
         var cont = run.Cont!;
-        Log("recognizer", cold ? "nemotron_cold" : "nemotron_ready");
+        Log("recognizer", cold ? $"{cont.Recognizer.EngineId}_cold" : $"{cont.Recognizer.EngineId}_ready");
         PerfTrace.Emit("session.continuous_begin", fields: new() { ["cold"] = cold ? 1 : 0 });
-        if (cold) { cont.Note = cont.LiveNote = RecognitionNote.Preparing; SetLive(new LiveRecognition(RecognitionNote.Preparing, null)); }
+        if (cold) { cont.Note = cont.LiveNote = RecognitionNote.Preparing; SetLive(new LiveRecognition(RecognitionNote.Preparing, null, cont.Recognizer.EngineId)); }
+        else if (cont.Recognizer.AnnouncesActive) SetLive(new LiveRecognition(RecognitionNote.None, null, cont.Recognizer.EngineId));
 
         _ = Task.Run(() => ContinuousIntakeAsync(run, reader));
         _ = Task.Run(() => ContinuousSendAsync(run));
@@ -157,7 +158,7 @@ public sealed partial class SessionCoordinator
         if (fallback is null) return;
         Notify(NoticeKind.Warning, fallback.Notice);
         Log("recognizer", "fallback", reason: fallback.Code);
-        SetLive(new LiveRecognition(RecognitionNote.WhisperFallback, null));
+        SetLive(new LiveRecognition(RecognitionNote.WhisperFallback, null, fallback.Engine));
     }
 
     // ── 取り込み（録音チャンネルを常時読む。準備中・遅れの間は認識待ちとして溜める）──
@@ -323,7 +324,7 @@ public sealed partial class SessionCoordinator
             var message = c.Began
                 ? "認識を続けられなかったため、録音を止めました。確定済みの区間を入力します"
                 : ex is RecognitionException re ? $"認識を準備できませんでした（{re.Message}）" : "認識を準備できませんでした。設定・診断を確認してください";
-            Post(new ContFailedEvt(run.Id, RecoveryCodes.NemotronWorkerFailed, message));
+            Post(new ContFailedEvt(run.Id, c.Recognizer.LastFailureCode ?? c.Recognizer.FailedCode, message));
         }
         Post(new IntakeEndedEvt(run.Id));
     }
@@ -419,7 +420,7 @@ public sealed partial class SessionCoordinator
             return;
         }
 
-        BackendReported?.Invoke("nemotron");
+        BackendReported?.Invoke(c.Recognizer.EngineId);
         seg.Raw = text;
         seg.Previous = c.LastRaw;
         c.LastRaw = Hane.PolishContextBuilder.TailScalars(text, PolishContext.PreviousMaxScalars);

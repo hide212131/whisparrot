@@ -1,0 +1,231 @@
+{
+  "rid": "arm64",
+  "threads": 1,
+  "runs": 6,
+  "python": "3.13.17",
+  "platform": "win32",
+  "cold": {
+    "cacheVerifyMs": 3477,
+    "extract": null,
+    "spawnToHelloMs": 88,
+    "initToReadyMs": 7118,
+    "spawnToReadyMs": 7206
+  },
+  "segments": {
+    "part1": [
+      377280,
+      477760,
+      187029
+    ],
+    "part2": [
+      432960,
+      463040,
+      155968
+    ]
+  },
+  "ready": {
+    "importMs": 1214,
+    "loadMs": 4874,
+    "peakAfterLoad": {
+      "peakWs": 2884960256,
+      "peakCommit": 4572647424,
+      "ws": 2710528000,
+      "commit": 4397690880
+    },
+    "warmupMs": 1028,
+    "threads": 1,
+    "torch": "2.15.0+cpu",
+    "dtype": "float32",
+    "python": "3.13.17",
+    "startToInitMs": 0,
+    "totalInitMs": 7117,
+    "peakWs": 2884960256,
+    "peakCommit": 4572647424,
+    "ws": 2726932480,
+    "commit": 4396527616
+  },
+  "hello": {
+    "protocol": 1,
+    "worker": "haas-phase0-1"
+  },
+  "runsDetail": {
+    "part1": {
+      "runs": [
+        {
+          "run": 1,
+          "audioSec": 65.129,
+          "decodeSec": 16.934712,
+          "roundTripSec": 16.94828549900558,
+          "wallSec": 16.953489500039723,
+          "rtf": 0.26001674745146436,
+          "rtfRoundTrip": 0.2602251559005107,
+          "peakWs": 2989346816,
+          "peakCommit": 4748181504
+        },
+        {
+          "run": 2,
+          "audioSec": 65.129,
+          "decodeSec": 14.905968,
+          "roundTripSec": 14.916046001017094,
+          "wallSec": 14.920124083000701,
+          "rtf": 0.22886727078533187,
+          "rtfRoundTrip": 0.22902200911482207,
+          "peakWs": 2990030848,
+          "peakCommit": 4748722176
+        },
+        {
+          "run": 3,
+          "audioSec": 65.129,
+          "decodeSec": 16.142096,
+          "roundTripSec": 16.152729581925087,
+          "wallSec": 16.15701408300083,
+          "rtf": 0.24784686618640414,
+          "rtfRoundTrip": 0.24801013494384863,
+          "peakWs": 2991886336,
+          "peakCommit": 4750561280
+        },
+        {
+          "run": 4,
+          "audioSec": 65.129,
+          "decodeSec": 15.119348,
+          "roundTripSec": 15.131663290958386,
+          "wallSec": 15.135487416991964,
+          "rtf": 0.23214352216599862,
+          "rtfRoundTrip": 0.23233261200106153,
+          "peakWs": 2991886336,
+          "peakCommit": 4750561280
+        },
+        {
+          "run": 5,
+          "audioSec": 65.129,
+          "decodeSec": 15.499021,
+          "roundTripSec": 15.50984683202114,
+          "wallSec": 15.514130708004814,
+          "rtf": 0.23797304784999843,
+          "rtfRoundTrip": 0.23813926842880678,
+          "peakWs": 2992336896,
+          "peakCommit": 4750991360
+        },
+        {
+          "run": 6,
+          "audioSec": 65.129,
+          "decodeSec": 16.191945,
+          "roundTripSec": 16.203525124990847,
+          "wallSec": 16.208540833031293,
+          "rtf": 0.24861225120409494,
+          "rtfRoundTrip": 0.24879005324969225,
+          "peakWs": 2992336896,
+          "peakCommit": 4751028224
+        }
+      ],
+      "wavSha256": "4d43a8fe17b6ba9b71191830d84ce88c3762e527538744eebd59b4326441ff75",
+      "textSha256": "2d06dcd850a033a82dd5a234bd856c15422eafa101a7e9fe23fec997e0a8e745",
+      "textsIdentical": true,
+      "text": "羽根は私が作っているマコダウンエディタでラストとgpuiで開発していますウィスパロットはオープンインスパーの代替として作ったwindows系の音声入力アプリでウィスパーによる文字起こしとクラウドaiによる成分を組み合わせていますこの2つを名前付きパイプで連携させてカーソル前後の文脈や文書の要約を西文に渡すことで同意義語や固有名詞の母変換を減らし速度と品質のバランスが取れた最高のssst環境を作ろうとしています例えば構成と構成変換と変換のような言葉も文脈があれば正しく選べるはずです連携は羽バージョンの0.52.0とvsparotのバージョン0.4.0のプレビュー1で初めて入りましたセーブにはオープンai 語過のapi を使い、チャットgptのos認証も対応しています。カーソル前後にあるフロントマータの内容も文脈として渡す設計です。",
+      "rtfFirst": 0.26001674745146436,
+      "rtfP50All": 0.24290995701820128,
+      "rtfP50Warm": 0.23797304784999843,
+      "rtfWarmMin": 0.22886727078533187,
+      "rtfWarmMax": 0.24861225120409494,
+      "cerStripPunct": 0.2750642673521851,
+      "cerStripPunctDist": 107,
+      "cerRefLen": 389,
+      "cerSpaceOnly": 0.31116389548693585,
+      "cerSpaceOnlyDist": 131,
+      "cerSpaceOnlyRefLen": 421
+    },
+    "part2": {
+      "runs": [
+        {
+          "run": 1,
+          "audioSec": 65.748,
+          "decodeSec": 16.758912,
+          "roundTripSec": 16.771304707915988,
+          "wallSec": 16.776598208001815,
+          "rtf": 0.2548961489322869,
+          "rtfRoundTrip": 0.2550846369154345,
+          "peakWs": 2992336896,
+          "peakCommit": 4751028224
+        },
+        {
+          "run": 2,
+          "audioSec": 65.748,
+          "decodeSec": 16.54304,
+          "roundTripSec": 16.558833832968958,
+          "wallSec": 16.563757667026948,
+          "rtf": 0.2516128247247065,
+          "rtfRoundTrip": 0.25185304241906914,
+          "peakWs": 2992336896,
+          "peakCommit": 4751028224
+        },
+        {
+          "run": 3,
+          "audioSec": 65.748,
+          "decodeSec": 16.001847,
+          "roundTripSec": 16.01470350008458,
+          "wallSec": 16.019721166987438,
+          "rtf": 0.24338150209892317,
+          "rtfRoundTrip": 0.2435770441699303,
+          "peakWs": 2992336896,
+          "peakCommit": 4751028224
+        },
+        {
+          "run": 4,
+          "audioSec": 65.748,
+          "decodeSec": 15.673643,
+          "roundTripSec": 15.684080000035465,
+          "wallSec": 15.688570416998118,
+          "rtf": 0.2383896544381578,
+          "rtfRoundTrip": 0.23854839690995108,
+          "peakWs": 2992336896,
+          "peakCommit": 4751028224
+        },
+        {
+          "run": 5,
+          "audioSec": 65.748,
+          "decodeSec": 18.580857,
+          "roundTripSec": 18.59198558400385,
+          "wallSec": 18.596378959016874,
+          "rtf": 0.28260718196751233,
+          "rtfRoundTrip": 0.28277644314661815,
+          "peakWs": 2992336896,
+          "peakCommit": 4751028224
+        },
+        {
+          "run": 6,
+          "audioSec": 65.748,
+          "decodeSec": 16.396612,
+          "roundTripSec": 16.41132358298637,
+          "wallSec": 16.418487458955497,
+          "rtf": 0.2493857151548336,
+          "rtfRoundTrip": 0.24960947227271352,
+          "peakWs": 2992336896,
+          "peakCommit": 4751028224
+        }
+      ],
+      "wavSha256": "433a32439155e4e3370098a26fee6d73d54c443a2553d52e5a82bdbe6e938039",
+      "textSha256": "3dfa92b7382f4cfd4ec4d689d4d48a4fab4167d1b7030e3e3da1b6581eefb98c",
+      "textsIdentical": true,
+      "text": "じゃあ今日の新曲なんですけどまず羽との連携の件あれ昨日言ったプロトコンの食い違いは全部のってテストも3559件全部通ったんですよでリリースなんですけど羽の方は普通の版で出しますバージョン0.52.0あーごめんウイスパロットの方はプレリースで0.4.0のプレビュー1という名前でもう公開済みです次にあるのは文脈を作った成分のところで予約をキャッシュに持たせて用語抽出してみたいな感じのやつあとしゃべり続けたら10秒ごとにくいって文字が出てくるストリーミング入力っていうのも設計したいなと思ってて来週の月曜火曜までに設計だけでも終わりたいんですけどまあどうなるか費用の方は1回の成分で数円とかそのぐらいなんでそこはあまり心配しないです。あとは実機でちゃんとつながるかどうか、これが一番の確認ポイントですね。",
+      "rtfFirst": 0.2548961489322869,
+      "rtfP50All": 0.25049926993977,
+      "rtfP50Warm": 0.2493857151548336,
+      "rtfWarmMin": 0.2383896544381578,
+      "rtfWarmMax": 0.28260718196751233,
+      "cerStripPunct": 0.21983914209115282,
+      "cerStripPunctDist": 82,
+      "cerRefLen": 373,
+      "cerSpaceOnly": 0.27710843373493976,
+      "cerSpaceOnlyDist": 115,
+      "cerSpaceOnlyRefLen": 415
+    }
+  },
+  "workerExit": 0,
+  "childMemoryFromParent": {
+    "peakWs": 2992336896,
+    "peakCommit": 4751028224,
+    "ws": 2722705408,
+    "commit": 4393357312
+  },
+  "workerStderr": ""
+}
