@@ -74,7 +74,7 @@ internal static class VoiceEngineCommand
             static bool Wants(AppSettings s) => s.Recognition.Engine == RecognitionEngine.Local && s.Recognition.LocalEngine == LocalEngine.Nemotron;
             // Haas（一括認識。日本語専用・CPU）。同じく接続の寿命まで 1 個だけ保ち、hello.ok の後に先行準備する。モデルの取得・資産の展開は、この子では「すでにあるもの」を検証して使うだけ（取得は設定画面）。
             // 区間を閉じてデコードが終わってから原文を出す。障害では同じ録音の中で Whisper へ切り替えず、失敗で終える（設計 §5・§7）。
-            using var haas = HaasEngine.Create(HaasRuntime.CreateDefault(AppInfo.Version, NativeRuntime.CurrentRid()), HaasModel.DefaultPath);
+            using var haas = HaasEngine.Create(HaasRuntime.CreateDefault(AppInfo.Version, NativeRuntime.CurrentRid(), BundledHaas.Resources), HaasModel.DefaultPath);
             haas.LogComponent = "engine";
             haas.Diagnostics = diagnostics;
             var haasWanted = false; // 直近に固定した設定で Haas を選んでいるか

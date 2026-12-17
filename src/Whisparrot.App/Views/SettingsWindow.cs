@@ -20,7 +20,7 @@ namespace Whisparrot.App.Views;
 internal sealed record NemotronSettingsParts(ModelManager Models, NemotronEngine Engine);
 
 /// <summary>設定画面が使う Haas の部品（モデル取得とワーカー・ランタイムの状態）。null なら Haas の項目を出さない。</summary>
-internal sealed record HaasSettingsParts(ModelManager Models, HaasEngine Engine, IHaasRuntime Runtime);
+internal sealed record HaasSettingsParts(ModelManager Models, HaasEngine Engine, IHaasRuntime Runtime, HaasNotices Notices);
 
 /// <summary>
 /// 設計 §6.2 の項目を操作できる最小限の設定ウィンドウ（見た目・アクセシビリティの完成は T14）。
@@ -774,7 +774,7 @@ internal sealed class SettingsWindow : Window
         var panel = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
         panel.Children.Add(_leHaas);
         panel.Children.Add(NoteText("日本語専用・CPU で認識します（言語設定は日本語に固定）。単体モード（ホットキーでの通常録音）が使い、話し終えた区間ごとに認識して入力します。"
-            + "暫定文は表示しません。エンジンモード（Hane 連携）とファイル入力は Whisper のままです。"
+            + "暫定文は表示しません。エンジンモード（Hane 連携）では接続中に 1 つ保持して使います。ファイル入力は Whisper のままです。"
             + "Haas が使えない回は、その回だけ Whisper で認識します（設定は書き換えません）。"));
         var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(20, 0, 0, 0) };
         row.Children.Add(new TextBlock { Text = $"{HaasModel.FileName}（{HaasModel.Size / (1024.0 * 1024):N0} MiB）", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
@@ -786,6 +786,12 @@ internal sealed class SettingsWindow : Window
         panel.Children.Add(LinkText("ライセンス（Apache-2.0）を開く", HaasModel.LicenseUrl));
         panel.Children.Add(NoteText("Third Intelligence の Haas-ja-v1.0 を第三者（StudioYebisu-ship-it）が独自に三値化した非公式派生です。"
             + "「取得」を押すと、配布元（Hugging Face）の固定リビジョンからこの PC へ直接取得し、サイズと SHA-256 を照合します。アプリ本体には同梱されません。取得前にモデルカードとライセンスをご確認ください。"));
+        // 第三者通知（ArmPL EULA §2.1(a) ほか）: ARM64 版では Arm の EULA に従う旨を常に示し、同梱ライセンス一式を読める。
+        if (Whisparrot.Infrastructure.Recognition.NativeRuntime.CurrentRid() == "win-arm64")
+            panel.Children.Add(NoteText(ThirdPartyNoticesWindow.ArmPlStatement));
+        var noticeLink = new Button { Content = "同梱ライセンス・第三者通知を表示(_L)…", Padding = new Thickness(10, 2, 10, 2), Margin = new Thickness(20, 2, 0, 4), HorizontalAlignment = HorizontalAlignment.Left };
+        noticeLink.Click += (_, _) => new ThirdPartyNoticesWindow(_haas!.Notices) { Owner = this }.Show();
+        panel.Children.Add(noticeLink);
         _haasButton.Click += async (_, _) => await OnHaasButton();
         return panel;
     }
@@ -835,7 +841,7 @@ internal sealed class SettingsWindow : Window
             // ランタイムの準備状態（モデルとは別）。資産がなければ Haas は使えず、その回は Whisper になる。
             var worker = _haas.Engine.Status;
             _haasRuntimeStatus.Text = !_haas.Runtime.IsAvailable
-                ? "ランタイム: 見つかりません（アプリと同じフォルダの haas-runtime-*.zip が必要です）"
+                ? "ランタイム: このビルドには同梱されていません（開発ビルドは haas-runtime-*.zip を exe の隣に置くか WHISPARROT_HAAS_ASSETS で指定）"
                 : worker.State == ContinuousState.Ready ? "ランタイム: 準備済み"
                 : worker.State == ContinuousState.Preparing ? "ランタイム: 準備中（初回は検証・展開に時間がかかります）"
                 : $"ランタイム: {worker.Reason}";

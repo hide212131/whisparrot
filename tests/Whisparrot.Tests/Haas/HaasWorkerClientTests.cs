@@ -166,6 +166,8 @@ public sealed class HaasWorkerClientTests
     {
         Assert.Equal(RecoveryCodes.HaasModelInvalid, await CodeOf(() => Start(new FakeHaasWorker { InitErrorCode = "model_invalid" })));
         Assert.Equal(RecoveryCodes.HaasWorkerStartFailed, await CodeOf(() => Start(new FakeHaasWorker { InitErrorCode = "init_failed" })));
+        // モデルロード中のメモリ確保失敗は model_invalid（モデル破損）ではなくメモリ不足として区別する
+        Assert.Equal(RecoveryCodes.HaasMemoryInsufficient, await CodeOf(() => Start(new FakeHaasWorker { InitErrorCode = "worker_out_of_memory" })));
     }
 
     [Fact]

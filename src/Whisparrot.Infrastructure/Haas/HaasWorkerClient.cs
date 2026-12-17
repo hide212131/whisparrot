@@ -121,6 +121,7 @@ internal sealed class HaasWorkerClient : IAsyncDisposable
         "model_invalid" => RecoveryCodes.HaasModelInvalid,
         "decode_failed" => RecoveryCodes.HaasDecodeFailed,
         "init_failed" => RecoveryCodes.HaasWorkerStartFailed,
+        "worker_out_of_memory" => RecoveryCodes.HaasMemoryInsufficient, // メモリ不足は一時的（失敗として数えない）。model_invalid（モデル破損）とは別
         "bad_param" when init => RecoveryCodes.HaasWorkerStartFailed,
         _ => RecoveryCodes.HaasProtocolError,
     };

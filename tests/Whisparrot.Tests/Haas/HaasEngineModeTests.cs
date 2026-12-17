@@ -527,6 +527,17 @@ public sealed class HaasEngineModeTests : IDisposable
     }
 
     [Fact]
+    public async Task A_worker_that_runs_out_of_memory_while_loading_is_deferred_not_counted_and_not_pinned()
+    {
+        _worker.InitErrorCode = "worker_out_of_memory";
+        await Assert.ThrowsAnyAsync<RecognitionException>(() => _engine.EnsureReadyAsync(default));
+        Assert.Equal(RecoveryCodes.HaasMemoryInsufficient, _engine.LastFailureCode);
+        Assert.Equal(0, _engine.Failures); // model_invalid なら使用不能に固定される。メモリ不足は次の機会に再試行する
+        _worker.InitErrorCode = null;
+        await _engine.EnsureReadyAsync(default);
+    }
+
+    [Fact]
     public async Task Low_memory_falls_back_to_whisper_for_the_engine_session_with_the_memory_reason()
     {
         NewEngine(() => new HaasMemorySnapshot(0, 0));
