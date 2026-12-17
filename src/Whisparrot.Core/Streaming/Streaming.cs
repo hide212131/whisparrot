@@ -182,6 +182,9 @@ public sealed record StreamingLimits
     /// <summary>エンジンモードで 1 回の録音に割り当てる区間の上限（設計 §2.2）。</summary>
     public int MaxSegments { get; init; } = 512;
 
+    /// <summary>エンジンモード（voice/1）で、準備中・追いつき中に停止した場合の回収の上限（Haas 設計 §5: 通常 25 秒、コールド・滞留時 30 秒。Hane の 35 秒監視の内側で 33 秒以内に終端する）。<see cref="ContinuousColdDrain"/> より短い方が効く。</summary>
+    public TimeSpan EngineColdDrain { get; init; } = TimeSpan.FromSeconds(30);
+
     /// <summary>連続認識（Nemotron）で認識待ちの PCM を持てる上限（設計 §1: 32 秒、float PCM 約 2 MiB）。録音位置と認識済み位置の差がこれを超えたら録音を止める。</summary>
     public TimeSpan ContinuousBuffer { get; init; } = TimeSpan.FromSeconds(32);
 

@@ -22,7 +22,7 @@ public static class ModelIds
 /// <summary>第1段の認識先（クラウド文字起こし設計 §4）。既定はローカル。排他選択で、並列・自動復帰はしない。</summary>
 public enum RecognitionEngine { Local, Cloud }
 
-/// <summary>ローカル認識の実装（Nemotron 設計 §2・Haas 設計 §6）。<c>recognition.local_engine</c>。省略時は Whisper。Nemotron と Haas は単体モードの連続認識に使う（Haas のエンジンモード接続は別フェーズ）。</summary>
+/// <summary>ローカル認識の実装（Nemotron 設計 §2・Haas 設計 §6）。<c>recognition.local_engine</c>。省略時は Whisper。Nemotron と Haas は単体モードの連続認識とエンジンモード（voice/1）に使う。</summary>
 public enum LocalEngine { Whisper, Nemotron, Haas }
 
 /// <summary>OpenAI 互換の音声文字起こし API への接続設定。整文の互換接続とは独立に保存し、共有しない。秘密は暗号文（Base64）だけを持つ。</summary>

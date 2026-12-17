@@ -5,6 +5,7 @@ using Whisparrot.Infrastructure;
 using Whisparrot.Infrastructure.ChatGpt;
 using Whisparrot.Infrastructure.Audio;
 using Whisparrot.Infrastructure.Logging;
+using Whisparrot.Infrastructure.Haas;
 using Whisparrot.Infrastructure.Models;
 using Whisparrot.Infrastructure.Nemotron;
 using Whisparrot.Infrastructure.Network;
@@ -71,7 +72,14 @@ internal static class VoiceEngineCommand
             nemotron.Diagnostics = diagnostics;
             var nemotronWanted = false; // 直近に固定した設定で Nemotron を選んでいるか（先行準備の切替の検出）
             static bool Wants(AppSettings s) => s.Recognition.Engine == RecognitionEngine.Local && s.Recognition.LocalEngine == LocalEngine.Nemotron;
-            var recognition = new SettingsRecognizer(() => snapshot, protector, network, local, continuous: nemotron);
+            // Haas（一括認識。日本語専用・CPU）。同じく接続の寿命まで 1 個だけ保ち、hello.ok の後に先行準備する。モデルの取得・資産の展開は、この子では「すでにあるもの」を検証して使うだけ（取得は設定画面）。
+            // 区間を閉じてデコードが終わってから原文を出す。障害では同じ録音の中で Whisper へ切り替えず、失敗で終える（設計 §5・§7）。
+            using var haas = HaasEngine.Create(HaasRuntime.CreateDefault(AppInfo.Version, NativeRuntime.CurrentRid()), HaasModel.DefaultPath);
+            haas.LogComponent = "engine";
+            haas.Diagnostics = diagnostics;
+            var haasWanted = false; // 直近に固定した設定で Haas を選んでいるか
+            static bool WantsHaas(AppSettings s) => s.Recognition.Engine == RecognitionEngine.Local && s.Recognition.LocalEngine == LocalEngine.Haas;
+            var recognition = new SettingsRecognizer(() => snapshot, protector, network, local, continuous: nemotron, haas: haas);
             using var recorder = new WasapiRecorder(() => snapshot.MicrophoneId);
             using var coordinator = new SessionCoordinator(recorder, recognition, new NoInjector(), polisher, null, () => snapshot.Streaming) { Diagnostics = diagnostics };
 
@@ -85,12 +93,18 @@ internal static class VoiceEngineCommand
                     if (wants && !nemotronWanted) nemotron.PrepareInBackground();
                     else if (!wants && nemotronWanted) nemotron.ReleaseWhenIdle();
                     nemotronWanted = wants;
+                    var wantsHaas = WantsHaas(snapshot);
+                    if (wantsHaas && !haasWanted) haas.PrepareInBackground();
+                    else if (!wantsHaas && haasWanted) haas.ReleaseWhenIdle();
+                    haasWanted = wantsHaas;
                 },
                 ReleaseRecognizer = () => local.ReleaseWorkerAsync(WorkerReleaseWait),
                 OnHandshake = () =>
                 {
                     nemotronWanted = Wants(snapshot);
                     if (nemotronWanted) nemotron.PrepareInBackground(); // 待たない（接続・ハンドシェイクを準備で遅らせない）
+                    haasWanted = WantsHaas(snapshot);
+                    if (haasWanted) haas.PrepareInBackground(); // 同じく待たない（資産の検証・モデルの検証・ロード・ウォームアップは背景）
                 },
                 Diagnostics = diagnostics,
             });
