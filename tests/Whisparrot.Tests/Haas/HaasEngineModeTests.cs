@@ -529,6 +529,7 @@ public sealed class HaasEngineModeTests : IDisposable
     [Fact]
     public async Task A_worker_that_runs_out_of_memory_while_loading_is_deferred_not_counted_and_not_pinned()
     {
+        NewEngine();
         _worker.InitErrorCode = "worker_out_of_memory";
         await Assert.ThrowsAnyAsync<RecognitionException>(() => _engine.EnsureReadyAsync(default));
         Assert.Equal(RecoveryCodes.HaasMemoryInsufficient, _engine.LastFailureCode);
