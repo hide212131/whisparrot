@@ -40,7 +40,8 @@ internal sealed class NemotronProcessLauncher : INemotronLauncher
         return new RealProcess(p);
     }
 
-    private sealed class RealProcess : INemotronProcess
+    /// <summary>起動済みプロセスの <see cref="INemotronProcess"/> 実装（Haas ワーカーのホストも共用する）。</summary>
+    internal sealed class RealProcess : INemotronProcess
     {
         private const int MaxLines = 20, MaxLineLength = 400;
         private readonly Process _p;
