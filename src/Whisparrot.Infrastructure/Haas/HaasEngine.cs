@@ -241,9 +241,10 @@ public sealed class HaasEngine : IContinuousRecognizer, IDisposable
             // 1. モデルの検証（174.6 MB のハッシュ）は録音開始の処理に載せない。サイズ・更新時刻が同じ間は結果を使い回す。
             var info = new FileInfo(_modelPath);
             if (!info.Exists) throw new HaasPrepareException(RecoveryCodes.HaasModelMissing, restart: false);
-            HaasModelStatus status;
-            lock (_gate) status = _verified is { } v && v.Length == info.Length && v.MtimeTicks == info.LastWriteTimeUtc.Ticks ? v.Status : default;
-            if (status != HaasModelStatus.Ok)
+            HaasModelStatus? cached;
+            lock (_gate) cached = _verified is { } v && v.Length == info.Length && v.MtimeTicks == info.LastWriteTimeUtc.Ticks ? v.Status : null;
+            var status = cached ?? HaasModelStatus.Missing;
+            if (cached != HaasModelStatus.Ok)
             {
                 var vs = Stopwatch.StartNew();
                 status = await _verify(_modelPath, _cts.Token).ConfigureAwait(false);
@@ -413,7 +414,7 @@ public sealed class HaasEngine : IContinuousRecognizer, IDisposable
         private readonly ulong _recordingId;
         private readonly HaasSegmenter _segmenter = new();
         private readonly Channel<ContinuousEvent> _events = Channel.CreateUnbounded<ContinuousEvent>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
-        private readonly Channel<Job> _jobs = Channel.CreateUnbounded<Job>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+        private readonly Channel<Job> _jobs = Channel.CreateUnbounded<Job>(new UnboundedChannelOptions { SingleReader = false, SingleWriter = false }); // Count を使うため SingleReader にしない
         private readonly CancellationTokenSource _cts = new();
         private readonly TaskCompletionSource _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly Task _loop;

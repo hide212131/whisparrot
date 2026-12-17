@@ -75,7 +75,7 @@ public sealed class HaasPipelineTests : IDisposable
         Assert.Single(_inj.Segments); // 2 つ目はまだ閉じていない
         _c.Toggle();
         await InState(SessionState.Idle);
-        Assert.Equal(["s1", "s2"], _inj.Segments.ToArray()); // 停止で残区間を一度だけ閉じる。二重投入なし
+        Assert.Equal(["s1", " s2"], _inj.Segments.ToArray()); // 2 つ目以降は連続認識の区切り（先頭の空白）が付く // 停止で残区間を一度だけ閉じる。二重投入なし
         Assert.Equal(2, _worker.Decoded.Count);
         Assert.Contains("haas", _backends);
     }
