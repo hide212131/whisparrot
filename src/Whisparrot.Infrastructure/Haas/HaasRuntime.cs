@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Whisparrot.Core;
+using Whisparrot.Infrastructure.Recognition;
 
 namespace Whisparrot.Infrastructure.Haas;
 
@@ -12,7 +13,7 @@ public sealed class HaasRuntimeException(string code, Exception? inner = null) :
     public string Code { get; } = code;
 }
 
-/// <summary>ランタイム資産（アーカイブ＋マニフェスト）の供給元。フェーズ 1 は exe の隣のファイル、配布統合（フェーズ 3）で exe リソースへ差し替える。</summary>
+/// <summary>ランタイム資産（アーカイブ＋マニフェスト）の供給元。exe の隣のファイル（開発用）と exe の埋め込みリソース（製品。<see cref="EmbeddedHaasAssetSource"/>）。</summary>
 public interface IHaasAssetSource
 {
     /// <summary>資産が供給できる（軽量。ハッシュ計算をしない）。</summary>
@@ -96,9 +97,13 @@ public sealed class HaasRuntime : IHaasRuntime
         _freeSpace = freeSpace;
     }
 
-    /// <summary>exe の隣の資産（<c>haas-runtime-&lt;rid&gt;.zip</c>＋マニフェスト）を、版・RID 別のユーザー専用キャッシュへ展開する既定の構成（フェーズ 1）。</summary>
-    public static HaasRuntime CreateDefault(string version, string rid) =>
-        new(new FileHaasAssetSource(AppPaths.AppDirectory, rid), AppPaths.RuntimeCacheRoot, version, rid);
+    /// <summary>
+    /// 既定の構成（設計 §2）。exe に同梱した資産（<paramref name="embedded"/>）を主経路に、版・RID 別のユーザー専用キャッシュへ検証付きで展開する。
+    /// 環境変数 <see cref="HaasAssets.OverrideEnvironmentVariable"/> と exe の隣の zip は開発用オーバーライドとして先に見る。
+    /// </summary>
+    public static HaasRuntime CreateDefault(string version, string rid, INativeResourceSource? embedded = null) =>
+        new(HaasAssets.CreateDefaultSource(rid, embedded, Environment.GetEnvironmentVariable(HaasAssets.OverrideEnvironmentVariable), AppPaths.AppDirectory),
+            AppPaths.RuntimeCacheRoot, version, rid);
 
     public bool IsAvailable => _source.Exists;
 

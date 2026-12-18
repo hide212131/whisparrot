@@ -64,6 +64,21 @@
     <Message Importance="high" Text="Nemotron worker embedded: @(_NemoFile->Count()) files from $(NemoWorkerDir)" />
   </Target>
 
+  <!--
+    Haas ランタイム資産（設計 §2）。-p:HaasAssetDir=<assemble.py の出力先> の haas-runtime-<arch>.zip とマニフェストを haas/<ファイル名> として埋め込む。
+    実行時は HaasRuntime が版・RID 別のキャッシュへ、マニフェストと照合しながら検証して展開する。
+    build/publish.ps1（-HaasAssetRoot / -AssembleHaas）が RID に対応する資産を検証して渡す。未指定なら同梱しない（開発ビルド）。
+  -->
+  <Target Name="EmbedHaasAssets" BeforeTargets="AssignTargetPaths" Condition="'$(HaasAssetDir)' != '' and '$(VcRedistArch)' != ''">
+    <ItemGroup>
+      <_HaasAsset Include="$(HaasAssetDir)\haas-runtime-$(VcRedistArch).zip" />
+      <_HaasAsset Include="$(HaasAssetDir)\haas-runtime-$(VcRedistArch).manifest.json" />
+      <EmbeddedResource Include="@(_HaasAsset)" LogicalName="haas/%(Filename)%(Extension)" />
+    </ItemGroup>
+    <Error Condition="!Exists('$(HaasAssetDir)\haas-runtime-$(VcRedistArch).zip') or !Exists('$(HaasAssetDir)\haas-runtime-$(VcRedistArch).manifest.json')" Text="HaasAssetDir に haas-runtime-$(VcRedistArch).zip / .manifest.json がありません: $(HaasAssetDir)" />
+    <Message Importance="high" Text="Haas runtime assets embedded: @(_HaasAsset->'%(Filename)%(Extension)', ', ')" />
+  </Target>
+
   <!-- VC++ 再頒布 DLL（Whisper の native が依存）をアプリローカルで同梱する。 -->
   <Target Name="EmbedVcRuntime" BeforeTargets="AssignTargetPaths" Condition="'$(VcRedistDir)' != '' and '$(VcRedistArch)' != ''">
     <ItemGroup>

@@ -13,7 +13,7 @@ namespace Whisparrot.App;
 /// <summary>
 /// Haas の診断入口（フェーズ 1）。録音済み WAV（16 kHz / mono / PCM16）を製品コード（資産の検証・展開 → ワーカーのホスト → 親側の区間分割 → 確定結果）へ流し、計測と CER を出す。
 /// 設定 <c>recognition.local_engine</c> は読まない。
-///   --haas-probe &lt;a.wav[=原稿.txt]&gt; [b.wav ...] [--assets &lt;dir&gt;]（haas-runtime-&lt;rid&gt;.zip と .manifest.json の場所。省略時は exe の隣）
+///   --haas-probe &lt;a.wav[=原稿.txt]&gt; [b.wav ...] [--assets &lt;dir&gt;]（haas-runtime-&lt;rid&gt;.zip と .manifest.json の場所。省略時は 環境変数 WHISPARROT_HAAS_ASSETS → exe の隣 → exe 同梱リソースの順）
 ///        [--cache &lt;dir&gt;]（ランタイムの展開先。省略時は既定）[--model &lt;safetensors&gt;] [--skip-hash] [--threads N]
 ///        [--mode product|rtf]（product = 製品の区間分割と連続認識の経路、rtf = フェーズ 0 と同条件の直接デコード）
 ///        [--runs N] [--speed 0|1]（0 = 最速、1 = 実時間で送る）[--clip a-b]（秒）[--tail-silence S]（末尾に足す無音）[--speech-end S]（発話終端の位置。省略時は clip の終端）
@@ -22,6 +22,28 @@ namespace Whisparrot.App;
 /// </summary>
 internal static partial class Diagnostics
 {
+    /// <summary>--haas-notices-info: 第三者通知（資産の licenses/）の供給元・件数・ArmPL EULA の有無を、全文書を検証して読み出した結果とともに出す。本文は出さない。</summary>
+    public static int HaasNoticesInfo()
+    {
+        try
+        {
+            var n = BundledHaas.Notices();
+            Console.WriteLine($"notices: available={n.Available}");
+            if (!n.Available) return 2;
+            var docs = n.List();
+            long bytes = 0;
+            foreach (var d in docs) bytes += n.Read(d.Path).Length;
+            Console.WriteLine($"notices: documents={docs.Count} verifiedBytes={bytes} components={docs.Select(d => d.Component).Distinct().Count()} armpl={n.IncludesArmPerformanceLibraries()}");
+            foreach (var d in docs.Where(d => d.Component.StartsWith("armpl-") || !d.IsText)) Console.WriteLine($"notices: {(d.IsText ? "text" : "external")} {d.Display} ({d.Size} bytes)");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"haas-notices-info failed: {ex.GetType().Name}: {(ex is HaasRuntimeException hr ? hr.Code : ex.Message)}");
+            return 1;
+        }
+    }
+
     public static int HaasProbe(string[] args)
     {
         try { return HaasProbeAsync(args).GetAwaiter().GetResult(); }
@@ -65,7 +87,6 @@ internal static partial class Diagnostics
         if (inputs.Count == 0 && silenceTest is null) throw new ArgumentException("WAV または --silence-test が必要です");
 
         var rid = NativeRuntime.CurrentRid();
-        var assets = Opt("--assets") ?? AppPaths.AppDirectory;
         var cache = Opt("--cache") ?? AppPaths.RuntimeCacheRoot;
         var model = Opt("--model") ?? HaasModel.DefaultPath;
         var threads = Int("--threads", HaasEngine.ResolveThreads(Environment.ProcessorCount, null));
@@ -74,7 +95,13 @@ internal static partial class Diagnostics
         var speed = Dbl("--speed", 0);
         var outDir = Opt("--out");
         if (outDir is not null) Directory.CreateDirectory(outDir);
-        var runtime = new HaasRuntime(new FileHaasAssetSource(assets, rid), cache, AppInfo.Version, rid);
+        var assetsOpt = Opt("--assets");
+        // --assets 指定時はそのフォルダの資産だけを使う。未指定は製品と同じ既定の解決（環境変数 → exe 隣 → 同梱リソース）。
+        IHaasAssetSource assetSource = assetsOpt is not null
+            ? new FileHaasAssetSource(assetsOpt, rid)
+            : HaasAssets.CreateDefaultSource(rid, BundledHaas.Resources, Environment.GetEnvironmentVariable(HaasAssets.OverrideEnvironmentVariable), AppPaths.AppDirectory);
+        var runtime = new HaasRuntime(assetSource, cache, AppInfo.Version, rid);
+        Console.WriteLine($"assets: origin={(assetSource is LayeredHaasAssetSource l ? l.Origin ?? "none" : "assets-option")}");
         Console.WriteLine($"config: rid={rid} mode={mode} threads={threads} runs={runsN} speed={speed} logicalCpus={Environment.ProcessorCount}");
 
         // ランタイム: 初回（展開または検証）と、続けて全ファイル照合（キャッシュ検証時間）

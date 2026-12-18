@@ -33,6 +33,7 @@ internal static class Program
         if (args.Length > 0 && args[0] == TranscribeCommand.Name) return TranscribeCommand.Run(args, resources);
 
         if (args.Length > 0 && args[0] == "--nemo-worker-info") return Diagnostics.NemoWorkerInfo(nemoWorker);
+        if (args.Length > 0 && args[0] == "--haas-notices-info") return Diagnostics.HaasNoticesInfo();
         if (args.Length > 0 && args[0] == "--native-info") return Diagnostics.NativeInfo(resources);
         if (args.Length > 0 && args[0] == "--clipboard-probe") return Diagnostics.ClipboardProbe(args);
         if (args.Length > 0 && args[0] == "--inject-probe") return Diagnostics.InjectProbe(args);

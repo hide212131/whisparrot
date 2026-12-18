@@ -177,6 +177,9 @@ class Engine:
         dtype = torch.bfloat16 if precision == "bf16" else haas.inference_dtype("cpu", force_fp32=True)
         try:
             self.model = haas.Haas.load(model_path, device="cpu", dtype=dtype)
+        except MemoryError:
+            # 確保失敗（コミット上限・物理メモリ不足）。モデルが壊れているのではないので model_invalid とは区別する。
+            raise ProtocolError("worker_out_of_memory")
         except Exception:
             raise ProtocolError("model_invalid")
         stages["loadMs"] = ms_since(t)
@@ -187,6 +190,8 @@ class Engine:
         wave = torch.from_numpy(np.array([0.1 * math.sin(2 * math.pi * 220 * i / SAMPLE_RATE) * (1 + math.sin(2 * math.pi * 3 * i / SAMPLE_RATE)) for i in range(n)], dtype=np.float32))
         try:
             self.model.transcribe([wave])
+        except MemoryError:
+            raise ProtocolError("worker_out_of_memory")
         except Exception:
             raise ProtocolError("init_failed")
         stages["warmupMs"] = ms_since(t)

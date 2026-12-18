@@ -48,11 +48,11 @@ internal static class TrayApp
         nemotron = NemotronEngine.Create(NemotronEngine.DefaultWorkerPath, NemotronModel.DefaultPath, () => nemotronModels.DownloadingId is not null);
         bool WantsNemotron(AppSettings s) => s.Recognition.Engine == RecognitionEngine.Local && s.Recognition.LocalEngine == LocalEngine.Nemotron;
 
-        // Haas（単体モードの一括認識。日本語専用・CPU）。ランタイム資産は exe の隣の zip を検証して展開し、モデルは別の ModelManager で固定リビジョンから取得する。
+        // Haas（単体モードの一括認識。日本語専用・CPU）。ランタイム資産は exe に同梱した zip（開発時は exe 隣・環境変数で差し替え可）を検証して展開し、モデルは別の ModelManager で固定リビジョンから取得する。
         // ワーカーはトレイの寿命で 1 個だけ保持し、Haas を選んでいるときだけ先行準備する。
         HaasEngine haas = null!;
         var haasModels = new ModelManager(AppPaths.ModelsDirectory, HaasModel.Catalog(), network, isInUse: _ => haas?.IsLoaded == true);
-        var haasRuntime = HaasRuntime.CreateDefault(AppInfo.Version, NativeRuntime.CurrentRid());
+        var haasRuntime = HaasRuntime.CreateDefault(AppInfo.Version, NativeRuntime.CurrentRid(), BundledHaas.Resources);
         haas = HaasEngine.Create(haasRuntime, HaasModel.DefaultPath, () => haasModels.DownloadingId is not null);
         bool WantsHaas(AppSettings s) => s.Recognition.Engine == RecognitionEngine.Local && s.Recognition.LocalEngine == LocalEngine.Haas;
 
@@ -124,7 +124,7 @@ internal static class TrayApp
             if (settingsWindow is not null) { settingsWindow.Activate(); return; }
             settingsWindow = new SettingsWindow(settings, protector, models, network, chatGpt, autostart,
                 hk => (hotkey.TryReplace(hk, out var err), err), () => hotkey.Adopted, () => recognizer.LastBackend, notice, () => lastRecognition,
-                updater, ApplyUpdate, new NemotronSettingsParts(nemotronModels, nemotron), new HaasSettingsParts(haasModels, haas, haasRuntime));
+                updater, ApplyUpdate, new NemotronSettingsParts(nemotronModels, nemotron), new HaasSettingsParts(haasModels, haas, haasRuntime, BundledHaas.Notices()));
             settingsWindow.Closed += (_, _) => settingsWindow = null;
             settingsWindow.Show();
             settingsWindow.Activate();
